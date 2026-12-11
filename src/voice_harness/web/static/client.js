@@ -1,0 +1,179 @@
+// voice-harness browser client: mic capture, playback, transcript and trace.
+const $ = (id) => document.getElementById(id);
+const OUT_RATE = 24000;
+
+let ws = null, micCtx = null, micStream = null, worklet = null;
+let playCtx = null, playDest = null, nextPlay = 0, sources = [];
+const traceLines = [];
+// Cut-off replies: show what was heard once the interruption is confirmed, or
+// the full reply if it turns out to be noise. reply_end can arrive either side.
+const cut = {}; // turn -> {shown, discarded, text}
+let lastUserBubble = null, currentTurn = 0;
+
+function setStatus(text, cls = "") { const s = $("status"); s.textContent = text; s.className = cls; }
+function setState(state) { const el = $("state"); el.textContent = state; el.dataset.state = state; }
+
+function addBubble(who, text, extra = "") {
+  const div = document.createElement("div");
+  div.className = `bubble ${who} ${extra}`.trim();
+  div.textContent = text;
+  $("log").appendChild(div);
+  div.scrollIntoView({ block: "end" });
+  return div;
+}
+
+function addEvent(e) {
+  const row = document.createElement("div");
+  row.className = "ev";
+  const t = (e.t ?? 0).toFixed(2).padStart(7);
+  let body = e.ev;
+  if (e.ev === "state") body = `${e.from} → ${e.to}  [${e.trigger}]`;
+  else if (e.text) body += `  “${e.text}”`;
+  if (e.filtered) body += `  (filtered: ${e.filtered})`;
+  if (e.stale) body += "  (stale)";
+  row.textContent = `${t}  t${e.turn}  ${body}`;
+  if (["continuation", "barge_in"].includes(e.ev) || ["continuation", "barge_in"].includes(e.trigger)) row.classList.add("hot");
+  const box = $("events");
+  box.appendChild(row);
+  while (box.childNodes.length > 300) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function onTrace(e) {
+  traceLines.push(JSON.stringify(e));
+  addEvent(e);
+  if (e.ev === "state") setState(e.to);
+  if (e.ev === "stt_interim" && !e.stale && e.text && !e.filtered) {
+    if (e.turn !== currentTurn || !lastUserBubble) { lastUserBubble = addBubble("you", e.text, "interim"); currentTurn = e.turn; }
+    else { lastUserBubble.textContent = e.text; }
+  }
+  if (e.ev === "stt_final" && !e.stale) {
+    if (e.text && !e.filtered) {
+      if (e.turn === currentTurn && lastUserBubble) { lastUserBubble.textContent = e.text; lastUserBubble.classList.remove("interim"); }
+      else { lastUserBubble = addBubble("you", e.text); currentTurn = e.turn; }
+    }
+  }
+  if (e.ev === "continuation" && lastUserBubble) lastUserBubble.classList.add("interim");
+  if (e.ev === "reply_end" && !e.muted) addBubble("agent", e.text || "(empty reply)");
+  if (e.ev === "reply_end" && e.muted) {
+    const c = (cut[e.turn] ||= {});
+    c.text = e.text;
+    if (c.discarded && !c.shown) { c.shown = true; addBubble("agent", e.text, "stopped"); }
+  }
+  if (e.ev === "bridge_interrupted") {
+    const c = (cut[e.turn] ||= {});
+    if (!c.shown) { c.shown = true; addBubble("agent", e.heard || "…", "cut"); }
+  }
+  if (e.ev === "interruption_discarded") {
+    const c = (cut[e.interrupted_turn] ||= {});
+    c.discarded = true;
+    if (c.text && !c.shown) { c.shown = true; addBubble("agent", c.text, "stopped"); }
+  }
+  if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
+}
+
+// -- playback: Web Audio -> MediaStream -> <audio>, so browser echo
+// cancellation sees the reply audio as a playback reference.
+function ensurePlayback() {
+  if (playCtx) return;
+  playCtx = new AudioContext({ sampleRate: OUT_RATE });
+  playDest = playCtx.createMediaStreamDestination();
+  const el = $("player");
+  el.srcObject = playDest.stream;
+  el.play().catch(() => {});
+  nextPlay = 0;
+}
+
+function playPcm(buf) {
+  ensurePlayback();
+  const i16 = new Int16Array(buf);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+  const ab = playCtx.createBuffer(1, f32.length, OUT_RATE);
+  ab.getChannelData(0).set(f32);
+  const src = playCtx.createBufferSource();
+  src.buffer = ab;
+  src.connect(playDest);
+  const start = Math.max(playCtx.currentTime + 0.02, nextPlay);
+  src.start(start);
+  nextPlay = start + ab.duration;
+  sources.push(src);
+  src.onended = () => { sources = sources.filter((s) => s !== src); };
+}
+
+function stopPlayback() {
+  for (const s of sources) { try { s.stop(); } catch {} }
+  sources = [];
+  nextPlay = 0;
+}
+
+// -- session --------------------------------------------------------------
+async function start() {
+  $("talk").disabled = true;
+  setStatus("starting…");
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (err) {
+    setStatus(`Microphone blocked: ${err.message}. The page must be on https:// or http://localhost.`, "error");
+    $("talk").disabled = false;
+    return;
+  }
+  ensurePlayback();
+  micCtx = new AudioContext();
+  await micCtx.audioWorklet.addModule("/static/capture-worklet.js");
+  const srcNode = micCtx.createMediaStreamSource(micStream);
+  worklet = new AudioWorkletNode(micCtx, "capture-processor");
+  const sink = micCtx.createGain();
+  sink.gain.value = 0;
+  srcNode.connect(worklet).connect(sink).connect(micCtx.destination);
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    setStatus("listening — just talk", "ok");
+    worklet.port.onmessage = (ev) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(ev.data); };
+    $("talk").textContent = "Stop";
+    $("talk").disabled = false;
+    $("talk").onclick = stop;
+  };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== "string") { playPcm(ev.data); return; }
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "interrupt") stopPlayback();
+    else if (msg.type === "trace") onTrace(msg.event);
+  };
+  ws.onclose = () => { setStatus("disconnected"); cleanup(); };
+  ws.onerror = () => setStatus("connection error", "error");
+}
+
+function cleanup() {
+  if (worklet) worklet.port.onmessage = null;
+  micStream?.getTracks().forEach((t) => t.stop());
+  micCtx?.close().catch(() => {});
+  stopPlayback();
+  micStream = micCtx = worklet = null;
+  setState("IDLE");
+  $("talk").textContent = "Start talking";
+  $("talk").disabled = false;
+  $("talk").onclick = start;
+}
+
+function stop() {
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  setStatus("stopped");
+  cleanup();
+}
+
+async function copyTrace() {
+  const text = traceLines.join("\n") + "\n";
+  try { await navigator.clipboard.writeText(text); $("copy").textContent = `Copied ${traceLines.length} events`; }
+  catch { $("copy").textContent = "Copy failed"; }
+  setTimeout(() => ($("copy").textContent = "Copy trace"), 2000);
+}
+
+$("talk").onclick = start;
+$("copy").onclick = copyTrace;
+setState("IDLE");

@@ -16,3 +16,6 @@ traces/
 *.jsonl
 !tests/fixtures/**/*.jsonl
 .env
+
+# Local config (tailnet hosts, key sourcing) — never commit
+local.env

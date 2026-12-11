@@ -28,6 +28,28 @@ src/voice_harness/
 tests/
 ```
 
+## Talking to it
+
+```sh
+./scripts/services.sh up        # Parakeet + Kokoro
+cp local.env.example local.env  # agent endpoint, model, key (gitignored)
+./scripts/serve.sh              # --agent openai on 127.0.0.1:8770; ./scripts/serve.sh --agent fake for no LLM
+```
+
+Then open the page. Browsers only allow the microphone on `https://` or
+`http://localhost`, so from another machine either forward the port —
+`ssh -L 8770:localhost:8770 gx10` and open `http://localhost:8770` — or serve
+HTTPS (`--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …`, e.g. certs from
+`tailscale cert`). Each session writes `traces/session-<time>.jsonl`; the page
+has a trace panel and a *Copy trace* button, and
+`uv run python -m voice_harness.debug.live traces/session-….jsonl --tail`
+shows it in a terminal.
+
+The agent behind `--agent openai` is any OpenAI-compatible chat endpoint
+(`bridges/openai_compat.py`): streamed replies, a voice-friendly system prompt,
+cancelled (continued) turns left out of history, and interrupted replies
+recorded as only what was heard.
+
 ## How it works
 
 ```
