@@ -1,4 +1,5 @@
-"""OpenAI-compatible text-to-speech: ``POST /v1/audio/speech``.
+"""OpenAI-compatible speech endpoints: ``POST /v1/audio/speech`` (text to speech) and
+``POST /v1/audio/transcriptions`` (speech to text with Parakeet).
 
 Lets other tools speak with this harness's voices (the cloned ones included):
 Hermes Talk's cascade mode (``TALK_CASCADE_TTS=openai``,
@@ -14,11 +15,18 @@ and an unknown or empty voice uses the server default. ``pcm`` is 16-bit mono
 24 kHz, streamed as it is generated for the streaming backends (Breeze,
 VoxCPM); ``wav`` is the same audio in a WAV container, sent once complete.
 
+Transcriptions take OpenAI's multipart form: ``file`` (wav, webm/opus, ogg, mp4/m4a,
+mp3, flac: whatever a browser's MediaRecorder or a phone records), ``model`` (ignored),
+``response_format`` json (default) | text | verbose_json. ``language`` and ``prompt``
+are accepted and ignored (Parakeet detects the language). Long recordings are cut
+into pieces of up to ~30 s at the quietest point and transcribed in order.
+
 Auth: if VH_SPEECH_API_KEY is set, requests need ``Authorization: Bearer <key>``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import time
@@ -34,6 +42,43 @@ from pipecat.utils.text.transforms.strip_markdown import strip_markdown
 from voice_harness.core.tts import SAMPLE_RATE, TTSBackend, list_voices, parse_voice
 
 MAX_CHARS = 4096  # OpenAI's limit for one request
+MAX_UPLOAD = 25 * 1024 * 1024  # OpenAI's limit for one file
+STT_RATE = 16000
+PIECE_S = 30.0
+
+
+def decode_to_16k(data: bytes) -> np.ndarray:
+    """Any container/codec PyAV can read -> int16 mono 16 kHz."""
+    import av
+
+    out: list[np.ndarray] = []
+    with av.open(io.BytesIO(data)) as container:
+        stream = next((s for s in container.streams if s.type == "audio"), None)
+        if stream is None:
+            raise ValueError("no audio stream in the file")
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=STT_RATE)
+        for frame in container.decode(stream):
+            for f in resampler.resample(frame):
+                out.append(f.to_ndarray().reshape(-1))
+        for f in resampler.resample(None):
+            out.append(f.to_ndarray().reshape(-1))
+    return np.concatenate(out).astype(np.int16) if out else np.zeros(0, np.int16)
+
+
+def split_quiet(pcm: np.ndarray, piece_s: float = PIECE_S) -> list[np.ndarray]:
+    """Cut into pieces of at most piece_s, each cut at the quietest 50 ms in its last 5 s."""
+    n, step = len(pcm), int(piece_s * STT_RATE)
+    pieces, start = [], 0
+    win = int(0.05 * STT_RATE)
+    while n - start > step:
+        lo, hi = start + step - 5 * STT_RATE, start + step
+        seg = pcm[lo:hi].astype(np.float32)
+        energy = np.convolve(seg * seg, np.ones(win), "valid")
+        cut = lo + int(np.argmin(energy)) + win // 2
+        pieces.append(pcm[start:cut])
+        start = cut
+    pieces.append(pcm[start:])
+    return pieces
 
 
 def _to_24k(pcm: bytes, rate: int) -> bytes:
@@ -56,7 +101,8 @@ def _wav(pcm: bytes) -> bytes:
     return buf.getvalue()
 
 
-def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice: str) -> None:
+def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice: str,
+                   stt_url: str = "http://127.0.0.1:4224") -> None:
     key = os.environ.get("VH_SPEECH_API_KEY", "").strip()
     http = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=3.0))
 
@@ -64,6 +110,55 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
         if key and request.headers.get("authorization", "") != f"Bearer {key}":
             return JSONResponse({"error": {"message": "invalid API key"}}, status_code=401)
         return None
+
+    @app.post("/v1/audio/transcriptions")
+    async def transcriptions(request: Request):
+        if (r := refused(request)) is not None:
+            return r
+        try:
+            form = await request.form(max_part_size=MAX_UPLOAD)
+        except Exception as e:  # noqa: BLE001 - malformed multipart
+            return JSONResponse({"error": {"message": f"expected multipart form data: {e}"}}, status_code=400)
+        upload = form.get("file")
+        if upload is None or isinstance(upload, str):
+            return JSONResponse({"error": {"message": "missing file"}}, status_code=400)
+        fmt = str(form.get("response_format") or "json")
+        if fmt not in ("json", "text", "verbose_json"):
+            return JSONResponse({"error": {"message": "response_format must be json, text or verbose_json"}},
+                                status_code=400)
+        data = await upload.read()
+        if len(data) > MAX_UPLOAD:
+            return JSONResponse({"error": {"message": "file over 25 MB"}}, status_code=413)
+        t0 = time.perf_counter()
+        try:
+            pcm = await asyncio.to_thread(decode_to_16k, data)
+        except Exception as e:  # noqa: BLE001 - any undecodable upload
+            return JSONResponse({"error": {"message": f"could not decode audio: {e}"}}, status_code=400)
+        duration = len(pcm) / STT_RATE
+        texts, segments, offset = [], [], 0.0
+        for i, piece in enumerate(split_quiet(pcm)):
+            if len(piece) < STT_RATE // 10:
+                offset += len(piece) / STT_RATE
+                continue
+            try:
+                r = await http.post(f"{stt_url.rstrip('/')}/transcribe", content=piece.tobytes())
+                r.raise_for_status()
+            except httpx.HTTPError as e:
+                return JSONResponse({"error": {"message": f"speech-to-text failed: {e}"}}, status_code=502)
+            text = str(r.json().get("text") or "").strip()
+            end = offset + len(piece) / STT_RATE
+            if text:
+                texts.append(text)
+                segments.append({"id": i, "start": round(offset, 2), "end": round(end, 2), "text": text})
+            offset = end
+        text = " ".join(texts)
+        headers = {"X-Infer-Ms": f"{(time.perf_counter() - t0) * 1000:.0f}"}
+        if fmt == "text":
+            return Response(text, media_type="text/plain", headers=headers)
+        if fmt == "verbose_json":
+            return JSONResponse({"task": "transcribe", "language": "english", "duration": round(duration, 2),
+                                 "text": text, "segments": segments}, headers=headers)
+        return JSONResponse({"text": text}, headers=headers)
 
     @app.get("/v1/audio/voices")
     async def speech_voices(request: Request):

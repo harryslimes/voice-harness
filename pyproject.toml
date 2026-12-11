@@ -6,9 +6,11 @@ readme = "README.md"
 authors = [{ name = "John Colbourne" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "av>=19.0.2",
     "fastapi>=0.167.0",
     "httpx>=0.29.0",
     "pipecat-ai[local-smart-turn-v3,silero,websocket]==1.18.0",
+    "python-multipart>=0.0.34",
     "rich>=15.0.0",
     "soxr>=1.2.0",
     "uvicorn[standard]>=0.56.0",

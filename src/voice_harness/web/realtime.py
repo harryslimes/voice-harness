@@ -17,6 +17,18 @@ Client -> server events handled:
   response.cancel, conversation.item.truncate
                                   acknowledged (we detect barge-in ourselves and cut
                                   the agent's turn back to what was played)
+External agent (``?agent=external``): we do not call a model. Each finished user
+turn reaches the client as conversation.item.input_audio_transcription.completed
+(its ``item_id`` names the turn); the client sends the reply and we speak it:
+  external.reply.delta {"delta": "text", "item_id"?}   reply text, piece by piece
+  external.reply.done  {"item_id"?}                   the reply is complete
+  conversation.item.create with an assistant message  a whole reply at once
+``item_id`` defaults to the turn waiting for a reply. We send back:
+  external.turn.cancelled {"item_id"}            the user kept talking: drop that request,
+                                                 a new transcription with the full text follows
+  external.reply.interrupted {"item_id", "heard"} the user cut in; ``heard`` is what was played
+  error code "turn_not_waiting"                   reply text for a turn that is no longer waiting
+
 Server -> client events sent:
   session.created / session.updated, error
   input_audio_buffer.speech_started / speech_stopped / committed
@@ -74,8 +86,13 @@ class RealtimeSerializer(FrameSerializer):
     apply instructions to the agent."""
 
     def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
-                 beta: bool = False, on_session: Callable[[dict], None] | None = None):
+                 beta: bool = False, on_session: Callable[[dict], None] | None = None,
+                 external=None):
         super().__init__()
+        self._external = external  # bridges.external.ExternalAgent in ?agent=external mode
+        self._item_by_turn: dict[int, str] = {}
+        self._turn_by_item: dict[str, int] = {}
+        self._rejected: set[str | None] = set()
         self._send = send  # for events beyond the one the transport sends per frame
         self._beta = beta
         self._on_session = on_session
@@ -189,6 +206,9 @@ class RealtimeSerializer(FrameSerializer):
         if ev == "bridge_send":
             self._reply_done = False
             iid, self._user_item = self._next_user_item(), None
+            if isinstance(e.get("turn"), int):
+                self._item_by_turn[e["turn"]] = iid
+                self._turn_by_item[iid] = e["turn"]
             text = e.get("text") or ""
             item = {"id": iid, "object": "realtime.item", "type": "message", "role": "user",
                     "status": "completed", "content": [{"type": "input_audio", "transcript": text}]}
@@ -262,8 +282,47 @@ class RealtimeSerializer(FrameSerializer):
                                         audio_end_ms=msg.get("audio_end_ms", 0)))
         elif kind in ("input_audio_buffer.commit", "response.cancel", "response.create"):
             pass  # turns are decided by our VAD + Smart Turn; barge-in is detected server side
-        elif kind == "conversation.item.create":
+        elif kind in ("external.reply.delta", "external.reply.done") and self._external is not None:
+            await self._external_reply(msg.get("item_id"), str(msg.get("delta") or ""),
+                                       done=kind == "external.reply.done")
+        elif kind == "conversation.item.create" and self._external is not None:
+            item = msg.get("item") or {}
+            text = "".join(str(c.get("text") or c.get("transcript") or "") for c in item.get("content") or []
+                           if isinstance(c, dict))
+            if item.get("role") != "assistant" or not text.strip():
+                await self._send(self._ev("error", error={
+                    "type": "invalid_request_error", "code": "unsupported",
+                    "message": "only assistant text items (the reply to speak) are accepted"}))
+            else:
+                await self._external_reply(msg.get("item_id") or item.get("reply_to"), text, done=True)
+        elif kind in ("conversation.item.create", "external.reply.delta", "external.reply.done"):
             await self._send(self._ev("error", error={
                 "type": "invalid_request_error", "code": "unsupported",
-                "message": "text items are not supported yet; speak instead"}))
+                "message": "text replies need ?agent=external; otherwise speak instead"}))
         return None
+
+    # ---- external agent ------------------------------------------------------------------
+    async def _external_reply(self, item_id: str | None, text: str, *, done: bool) -> None:
+        turn = self._turn_by_item.get(item_id) if item_id else None
+        if item_id and turn is None:
+            ok = False
+        else:
+            ok = True
+            if text:
+                ok = self._external.feed(text, turn)
+            if done:
+                ok = self._external.finish(turn) or (ok and bool(text))
+        if not ok and item_id not in self._rejected:
+            self._rejected.add(item_id)  # one error per stale turn, not one per delta
+            await self._send(self._ev("error", error={
+                "type": "invalid_request_error", "code": "turn_not_waiting", "item_id": item_id,
+                "message": "no user turn is waiting for this reply (it was cancelled, interrupted or "
+                           "already finished); wait for the next transcription"}))
+
+    async def external_notify(self, event: str, turn_id: int, **fields) -> None:
+        """ExternalAgent.notify: tell the client a turn was dropped or cut off."""
+        item_id = self._item_by_turn.get(turn_id)
+        if event == "turn_cancelled":
+            await self._send(self._ev("external.turn.cancelled", item_id=item_id))
+        elif event == "interrupted":
+            await self._send(self._ev("external.reply.interrupted", item_id=item_id, heard=fields.get("heard", "")))

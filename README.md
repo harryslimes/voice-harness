@@ -187,6 +187,20 @@ the agent's prompt and its voice switches the voice; text items are not supporte
 yet. Same optional `VH_SPEECH_API_KEY` (bearer header or `openai-insecure-api-key.<key>`
 subprotocol).
 
+External agent: `wss://<host>:8770/v1/realtime?agent=external` keeps our listening and
+speaking but calls no model. Each finished user turn arrives as
+`conversation.item.input_audio_transcription.completed` (its `item_id` names the turn);
+the client streams the reply back with `{"type": "external.reply.delta", "item_id",
+"delta"}` and ends it with `{"type": "external.reply.done", "item_id"}` (or sends one
+assistant `conversation.item.create`), and we speak it. We send
+`external.turn.cancelled {item_id}` when the user kept talking (a new transcription with
+the full text follows) and `external.reply.interrupted {item_id, heard}` when they cut a
+reply off. `VH_EXTERNAL_TIMEOUT_S` (default 600) bounds the wait for reply text.
+
+Dictation: OpenAI-compatible `POST /v1/audio/transcriptions` (multipart `file`: wav,
+webm/opus, ogg, mp4/m4a, mp3, flac; `response_format` json | text | verbose_json)
+transcribes with Parakeet; long recordings are cut at pauses into ~30 s pieces.
+
 Add a cloned voice with `uv run python scripts/add_voice.py clip.wav NAME` (trims,
 transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up; Breeze reads clips per request). `voices/`
 is gitignored. `scripts/voice_samples.py` + `/samples` give a side-by-side

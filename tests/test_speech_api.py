@@ -57,3 +57,54 @@ async def test_api_key(monkeypatch):
     speech_api.add_speech_api(app, {"omnivoice": TTSBackend("omnivoice", "http://omni", "auto")}, "omnivoice|auto")
     c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
     assert (await c.post("/v1/audio/speech", json={"input": "x"})).status_code == 401
+
+
+def _webm_opus(seconds=1.0):
+    """A webm/opus clip like a phone browser's MediaRecorder makes."""
+    import av
+    import numpy as np
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="webm") as c:
+        st = c.add_stream("libopus", rate=48000)
+        st.layout = "mono"
+        t = np.arange(int(48000 * seconds)) / 48000
+        pcm = (np.sin(2 * np.pi * 220 * t) * 8000).astype(np.int16).reshape(1, -1)
+        frame = av.AudioFrame.from_ndarray(pcm, format="s16", layout="mono")
+        frame.sample_rate = 48000
+        for p in st.encode(frame):
+            c.mux(p)
+        for p in st.encode(None):
+            c.mux(p)
+    return buf.getvalue()
+
+
+async def test_transcription_decodes_webm(monkeypatch):
+    seen = []
+    real = httpx.AsyncClient
+
+    def stt(request: httpx.Request) -> httpx.Response:
+        seen.append(len(request.content))
+        return httpx.Response(200, json={"text": "hello world"})
+
+    monkeypatch.setattr(speech_api.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(stt), **kw))
+    app = FastAPI()
+    speech_api.add_speech_api(app, {"omnivoice": TTSBackend("omnivoice", "http://omni", "auto")}, "omnivoice|auto",
+                              "http://stt")
+    c = real(transport=httpx.ASGITransport(app=app), base_url="http://t")
+    r = await c.post("/v1/audio/transcriptions", files={"file": ("a.webm", _webm_opus(), "audio/webm")},
+                     data={"model": "whisper-1"})
+    assert r.status_code == 200 and r.json() == {"text": "hello world"}
+    assert 28000 < seen[0] < 36000  # ~1 s of 16 kHz PCM16
+    r = await c.post("/v1/audio/transcriptions", files={"file": ("a.webm", _webm_opus(), "audio/webm")},
+                     data={"response_format": "text"})
+    assert r.text == "hello world"
+
+
+def test_split_quiet_cuts_long_audio():
+    import numpy as np
+
+    pcm = np.ones(16000 * 70, np.int16) * 1000
+    pcm[16000 * 28: 16000 * 28 + 1600] = 0  # a pause at 28 s
+    pieces = speech_api.split_quiet(pcm)
+    assert len(pieces) == 3 and abs(len(pieces[0]) / 16000 - 28.05) < 0.1 and sum(map(len, pieces)) == len(pcm)

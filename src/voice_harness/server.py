@@ -51,10 +51,14 @@ CLIENT_EVENTS = {
 MODELS_TTL_S = 60.0
 
 
-AGENT_KINDS = ("openai", "audition", "fake")
+AGENT_KINDS = ("openai", "audition", "fake", "external")
 
 
 def make_agent(kind: str, model: str | None = None, cfg: VoiceConfig | None = None) -> AgentBridge:
+    if kind == "external":
+        from voice_harness.bridges.external import ExternalAgent
+
+        return ExternalAgent()
     if kind == "audition":
         from voice_harness.bridges.audition import AuditionAgent
         from voice_harness.core.tts import list_voices
@@ -78,7 +82,7 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
     app = FastAPI(title="voice-harness")
     from voice_harness.web.speech_api import add_speech_api
 
-    add_speech_api(app, cfg.tts_backends, cfg.tts_default)
+    add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_url)
 
     @app.middleware("http")
     async def revalidate_pages(request, call_next):
@@ -290,7 +294,8 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         q = websocket.query_params
         model = (q.get("model") or "").strip()[:200] or None
         voice = (q.get("voice") or "").strip()[:200] or None
-        kind = agent_kind if agent_kind != "audition" else "openai"
+        # ?agent=external: the client writes the replies; otherwise the server's agent.
+        kind = "external" if q.get("agent") == "external" else (agent_kind if agent_kind != "audition" else "openai")
         await run_session(websocket, kind, cfg, model=model, voice=voice,
                           realtime={"beta": q.get("compat") == "beta"})
 
@@ -347,7 +352,10 @@ async def run_session(
             send=websocket.send_text,
             beta=bool(realtime.get("beta")),
             on_session=on_session,
+            external=agent if agent_kind == "external" else None,
         )
+        if agent_kind == "external":
+            agent.notify = serializer.external_notify
         await websocket.send_text(serializer.session_created())
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
