@@ -8,6 +8,7 @@ from pipecat.frames.frames import (
     CancelFrame,
     EndFrame,
     Frame,
+    InputTransportMessageFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
@@ -45,10 +46,22 @@ class AgentBridgeProcessor(FrameProcessor):
             self._trace.emit("reply_muted", turn=frame.turn_id)
         elif isinstance(frame, InterruptionResolvedFrame):
             await self._resolve_interruption(frame)
+        elif isinstance(frame, InputTransportMessageFrame):
+            self._handle_client_message(frame.message)
         elif isinstance(frame, (EndFrame, CancelFrame)):
             for task in list(self._pumps.values()):
                 task.cancel()
         await self.push_frame(frame, direction)
+
+    def _handle_client_message(self, msg: object) -> None:
+        """Client control messages. ``set_model`` switches the agent's model for
+        the next turn; the conversation history carries over."""
+        if not isinstance(msg, dict) or msg.get("type") != "set_model":
+            return
+        model = str(msg.get("model") or "").strip()[:200]
+        if model and hasattr(self._bridge, "model"):
+            self._bridge.model = model
+            self._trace.emit("agent_model", model=model)
 
     async def _start_turn(self, turn_id: int, text: str) -> None:
         self._muted.discard(turn_id)

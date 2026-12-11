@@ -80,3 +80,17 @@ async def test_stream_stops_once_interruption_confirmed():
             await a.interrupted(1, "One.")
     assert got == ["One. "]
     assert a.messages("next")[2]["content"] == "One. [interrupted by the user here]"
+
+
+async def test_list_chat_models_filters_non_chat():
+    from voice_harness.bridges.openai_compat import list_chat_models
+
+    ids = ["deepseek-v4-flash", "bge-m3", "gx10/gpt-image-1", "gx10/tts-1", "gx10/whisper-1",
+           "Qwen4-35B-A3B", "gx10/gpt-4o-mini-transcribe", "gx10/gpt-5.4-mini", "rtx5090/embed"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(200, json={"data": [{"id": i} for i in ids]})
+
+    got = await list_chat_models("http://x/v1", "k", transport=httpx.MockTransport(handler))
+    assert got == ["deepseek-v4-flash", "gx10/gpt-5.4-mini", "Qwen4-35B-A3B"]

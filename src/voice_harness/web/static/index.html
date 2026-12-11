@@ -33,6 +33,11 @@
            color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
   button:disabled { opacity: .5; cursor: default; }
+  #model-wrap { display: inline-flex; align-items: center; gap: 8px; }
+  #model-wrap[hidden] { display: none; }
+  #model-wrap .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  select { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--ink); max-width: min(46vw, 280px); }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-height: 0; }
   section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0;
                padding: 12px 14px 0; font-weight: 600; }
@@ -45,6 +50,7 @@
   .bubble.cut::after { content: "  — cut off here"; color: var(--hot); font-size: 12px; }
   .bubble.stopped::after { content: "  — playback stopped"; color: var(--muted); font-size: 12px; }
   .bubble.error { color: var(--hot); }
+  .note { align-self: center; font-size: 12px; color: var(--muted); }
   #events { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px 14px 14px; height: min(68vh, 640px);
             overflow: auto; white-space: pre; color: var(--muted); }
   .ev.hot { color: var(--hot); font-weight: 600; }
@@ -59,6 +65,10 @@
     <span id="state">IDLE</span>
     <span id="status">press Start, then just talk</span>
     <span class="spacer"></span>
+    <label id="model-wrap" hidden>
+      <span class="label">Model</span>
+      <select id="model" title="Agent model (from LiteLLM)"></select>
+    </label>
     <button id="copy">Copy trace</button>
     <button id="talk" class="primary">Start talking</button>
   </header>

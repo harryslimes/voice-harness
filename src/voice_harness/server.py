@@ -45,15 +45,16 @@ TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
 CLIENT_EVENTS = {
     "state", "stt_interim", "stt_final", "reply_end", "continuation", "barge_in",
     "interruption_confirmed", "interruption_discarded", "agent_error", "bridge_send",
-    "bridge_interrupted",
+    "bridge_interrupted", "agent_model",
 }
+MODELS_TTL_S = 60.0
 
 
-def make_agent(kind: str) -> AgentBridge:
+def make_agent(kind: str, model: str | None = None) -> AgentBridge:
     if kind == "openai":
         from voice_harness.bridges.openai_compat import OpenAICompatAgent
 
-        return OpenAICompatAgent()
+        return OpenAICompatAgent(model=model or None)
     if kind == "fake":
         return FakeAgent(
             reply=lambda t: f"You said: {t}. This is the scripted test agent talking back to you.",
@@ -70,15 +71,40 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
     async def index():
         return FileResponse(STATIC / "index.html")
 
+    models_cache: dict = {"at": 0.0, "models": []}
+
+    @app.get("/api/models")
+    async def models():
+        """Chat models the agent endpoint offers (empty for the fake agent)."""
+        if agent_kind != "openai":
+            return {"models": [], "default": None}
+        from voice_harness.bridges.openai_compat import list_chat_models
+
+        default = os.environ.get("VH_AGENT_MODEL") or None
+        if time.monotonic() - models_cache["at"] > MODELS_TTL_S:
+            try:
+                models_cache["models"] = await list_chat_models()
+                models_cache["at"] = time.monotonic()
+            except Exception as e:  # noqa: BLE001 - report, keep the default usable
+                logger.warning(f"listing models failed: {e}")
+                return {"models": [default] if default else [], "default": default, "error": str(e)}
+        found = models_cache["models"]
+        if default and default not in found:
+            found = [default, *found]
+        return {"models": found, "default": default}
+
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
         await websocket.accept()
-        await run_session(websocket, agent_kind, cfg)
+        model = (websocket.query_params.get("model") or "").strip()[:200] or None
+        await run_session(websocket, agent_kind, cfg, model=model)
 
     return app
 
 
-async def run_session(websocket: WebSocket, agent_kind: str, cfg: VoiceConfig) -> None:
+async def run_session(
+    websocket: WebSocket, agent_kind: str, cfg: VoiceConfig, *, model: str | None = None
+) -> None:
     trace_path = TRACE_DIR / f"session-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     worker: PipelineWorker | None = None
 
@@ -89,7 +115,7 @@ async def run_session(websocket: WebSocket, agent_kind: str, cfg: VoiceConfig) -
 
     trace = Trace(trace_path, echo=echo)
     tracker = TurnStateTracker(trace)
-    agent = make_agent(agent_kind)
+    agent = make_agent(agent_kind, model)
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
@@ -123,7 +149,7 @@ async def run_session(websocket: WebSocket, agent_kind: str, cfg: VoiceConfig) -
         await worker.cancel()
 
     logger.info(f"session started; trace {trace_path}")
-    trace.emit("session_start", agent=agent_kind, trace=str(trace_path))
+    trace.emit("session_start", agent=agent_kind, model=getattr(agent, "model", None), trace=str(trace_path))
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     try:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -135,6 +136,31 @@ class OpenAICompatAgent:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+
+# Model ids that are clearly not chat models (embeddings, images, speech, ...).
+_NON_CHAT = re.compile(
+    r"embed|bge-|image|dall-e|sora|tts|transcribe|whisper|asr|moderation|realtime|"
+    r"audio|container|davinci|babbage|computer-use|search|deep-research|translate|"
+    r"live-|gpt-live",
+    re.IGNORECASE,
+)
+
+
+async def list_chat_models(
+    base_url: str | None = None,
+    api_key: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[str]:
+    """Chat-capable model ids from the endpoint's /models, sorted."""
+    base = (base_url or os.environ.get("VH_AGENT_BASE_URL", "")).rstrip("/")
+    key = api_key if api_key is not None else os.environ.get("VH_AGENT_API_KEY", "")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    async with httpx.AsyncClient(timeout=10, headers=headers, transport=transport) as c:
+        r = await c.get(f"{base}/models")
+        r.raise_for_status()
+        ids = [m["id"] for m in r.json().get("data", []) if isinstance(m, dict) and "id" in m]
+    return sorted({i for i in ids if not _NON_CHAT.search(i)}, key=str.lower)
 
 
 def _delta_text(data: str) -> str:

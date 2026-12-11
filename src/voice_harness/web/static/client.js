@@ -70,6 +70,7 @@ function onTrace(e) {
     if (c.text && !c.shown) { c.shown = true; addBubble("agent", c.text, "stopped"); }
   }
   if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
+  if (e.ev === "agent_model") addBubble("note", `model → ${e.model}`, "note");
 }
 
 // -- playback: straight to the Web Audio destination at the device's native
@@ -134,7 +135,9 @@ async function start() {
   srcNode.connect(worklet).connect(sink).connect(micCtx.destination);
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const model = $("model").value;
+  const q = model ? `?model=${encodeURIComponent(model)}` : "";
+  ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     setStatus("listening — just talk", "ok");
@@ -178,6 +181,44 @@ async function copyTrace() {
   setTimeout(() => ($("copy").textContent = "Copy trace"), 2000);
 }
 
+// -- model picker: populated from the server's /api/models (LiteLLM /models,
+// chat models only). Changing it mid-session applies from the next turn.
+const MODEL_KEY = "vh.model";
+
+async function loadModels() {
+  let data;
+  try { data = await (await fetch("/api/models")).json(); } catch { return; }
+  const models = data.models || [];
+  if (!models.length) return;
+  const sel = $("model");
+  sel.innerHTML = "";
+  // group by LiteLLM prefix ("gx10/...", "rtx5090/...", unprefixed)
+  const groups = new Map();
+  for (const m of models) {
+    const g = m.includes("/") ? m.split("/")[0] : "models";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  for (const [g, ms] of [...groups].sort(([a], [b]) => (a === "models" ? -1 : b === "models" ? 1 : a.localeCompare(b)))) {
+    const og = document.createElement("optgroup");
+    og.label = g;
+    for (const m of ms) og.appendChild(new Option(m.startsWith(g + "/") ? m.slice(g.length + 1) : m, m));
+    sel.appendChild(og);
+  }
+  let saved = null;
+  try { saved = localStorage.getItem(MODEL_KEY); } catch {}
+  sel.value = models.includes(saved) ? saved : (data.default || models[0]);
+  $("model-wrap").hidden = false;
+  if (data.error) sel.title = `Could not list models: ${data.error}`;
+}
+
+$("model").onchange = () => {
+  const model = $("model").value;
+  try { localStorage.setItem(MODEL_KEY, model); } catch {}
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "set_model", model }));
+};
+
 $("talk").onclick = start;
 $("copy").onclick = copyTrace;
+loadModels();
 setState("IDLE");
