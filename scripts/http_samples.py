@@ -45,6 +45,10 @@ def plan() -> list[tuple]:
         ("clone:her@32", "Cloned her · 32 steps"),
         ("clone:her_full", "Cloned her_full (15 s clip) · 16 steps"),
         ("clone:her_full@32", "Cloned her_full (15 s clip) · 32 steps"),
+        ("clone:her_enh", "Cloned her, restored clip (resemble-enhance) · 16 steps"),
+        ("clone:her_enh@32", "Cloned her, restored clip (resemble-enhance) · 32 steps"),
+        ("clone:her_sr", "Cloned her, upscaled clip (AudioSR) · 16 steps"),
+        ("clone:her_sr@32", "Cloned her, upscaled clip (AudioSR) · 32 steps"),
         ("design:female, american accent", "Designed · female, American"),
         ("design:female, low pitch, british accent", "Designed · female, low, British"),
         ("design:male, american accent", "Designed · male, American"),
@@ -56,6 +60,8 @@ def plan() -> list[tuple]:
     for v, label in [
         ("clone:her", "Cloned her"),
         ("clone:her_full", "Cloned her_full (15 s clip)"),
+        ("clone:her_enh", "Cloned her, restored clip (resemble-enhance)"),
+        ("clone:her_sr", "Cloned her, upscaled clip (AudioSR)"),
         ("default", "Default voice"),
         ("design:A young woman, warm, gentle and expressive voice", "Designed · young woman, warm"),
         ("design:A woman in her thirties, calm, clear and friendly voice", "Designed · woman, calm"),
@@ -99,7 +105,10 @@ def up(c: httpx.Client, url: str) -> bool:
 def reference_entries() -> list[dict]:
     """The source clips, cut into one file each, so the clones can be compared."""
     out = []
-    for name in ("her", "her_full"):
+    labels = {"her": "her.wav (original)", "her_full": "her_full.wav (original, 15 s)",
+              "her_enh": "her_enh.wav (her.wav restored with resemble-enhance)",
+              "her_sr": "her_sr.wav (her.wav upscaled with AudioSR)"}
+    for name, desc in labels.items():
         src = VOICES / f"{name}.wav"
         if not src.exists():
             continue
@@ -109,7 +118,7 @@ def reference_entries() -> list[dict]:
             o.setparams(w.getparams())
             o.writeframes(w.readframes(w.getnframes()))
         out.append({"key": f"reference_{name}", "model": "Reference clips (clone sources)",
-                    "label": f"Source clip · {name}.wav", "ms": None})
+                    "label": f"Source clip · {desc}", "ms": None})
     return out
 
 
