@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse, Response
 SAMPLE_RATE = 24000
 MODEL = os.getenv("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
 REVISION = os.getenv("OMNIVOICE_REVISION") or None
-NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "32"))
+NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "16"))
 VOICES_DIR = Path(os.getenv("OMNIVOICE_VOICES", "/voices"))
 DESIGNS = {
     "design:female, american accent": "Designed: female, American",
