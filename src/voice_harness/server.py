@@ -46,7 +46,7 @@ TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
 CLIENT_EVENTS = {
     "state", "stt_interim", "stt_final", "reply_end", "continuation", "barge_in",
     "interruption_confirmed", "interruption_discarded", "agent_error", "bridge_send",
-    "bridge_interrupted", "agent_model", "tts_voice",
+    "bridge_interrupted", "agent_model", "tts_voice", "session_start",
 }
 MODELS_TTL_S = 60.0
 
@@ -76,6 +76,15 @@ def make_agent(kind: str, model: str | None = None, cfg: VoiceConfig | None = No
 def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
     cfg = cfg or VoiceConfig()
     app = FastAPI(title="voice-harness")
+
+    @app.middleware("http")
+    async def revalidate_pages(request, call_next):
+        """Browsers must check for a newer page and script on every load (they keep the
+        copy if unchanged), so a deployed change can't be hidden by a cached client.js."""
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")

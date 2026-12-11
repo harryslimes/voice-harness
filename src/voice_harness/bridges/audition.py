@@ -49,6 +49,7 @@ each). Ask which they prefer, then call record_ab. Use the A/B scores to narrow 
 - The user can interrupt you at any time; if they say stop or that's enough, stop talking about \
 the current voice and ask what they want next.
 - Never read voice ids aloud; say the label and model in natural words. No markdown.
+- Lines in square brackets in the user role come from the app, not the user.
 
 Current voice: {current}
 
@@ -90,9 +91,18 @@ def model_name(voice_id: str) -> str:
     return MODEL_NAMES.get(backend, backend)
 
 
+OPENING = ("[The voice audition session has just started and the user is listening; this "
+           "line is from the app, not the user. Greet them in one short sentence, say this is a "
+           "voice audition where you'll try different voices and they tell you what they think, "
+           "then try the first voice.]")
+
+
 class AuditionAgent(OpenAICompatAgent):
     """``voices`` returns the catalogue (``[{"id", "description"}]``), awaited once per
-    session; ``current_voice`` starts as the session's voice and follows the dropdown."""
+    session; ``current_voice`` starts as the session's voice and follows the dropdown.
+    ``opening`` makes it speak first."""
+
+    opening = OPENING
 
     def __init__(self, *, voices: Callable, current_voice: str, store: FeedbackStore | None = None,
                  session: str = "", **kwargs):

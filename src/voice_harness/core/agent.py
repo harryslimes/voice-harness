@@ -12,6 +12,7 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    StartFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -25,7 +26,7 @@ from voice_harness.core.frames import (
     UserTurnFrame,
     VoiceSwitchFrame,
 )
-from voice_harness.core.state import TurnStateTracker
+from voice_harness.core.state import State, TurnStateTracker
 
 
 class AgentBridgeProcessor(FrameProcessor):
@@ -55,6 +56,18 @@ class AgentBridgeProcessor(FrameProcessor):
             for task in list(self._pumps.values()):
                 task.cancel()
         await self.push_frame(frame, direction)
+        if isinstance(frame, StartFrame) and getattr(self._bridge, "opening", None):
+            self.create_task(self._open(), "agent-opens")
+
+    async def _open(self) -> None:
+        """Bridges with an ``opening`` instruction speak first: a turn of their own,
+        started from IDLE, whose 'user' text is that instruction."""
+        if self._tracker.state is not State.IDLE:
+            return  # the user got in first
+        turn_id = self._tracker.new_turn()
+        self._trace.emit("agent_opens", turn=turn_id)
+        self._tracker.fire("agent_opens")
+        await self._start_turn(turn_id, self._bridge.opening)
 
     def _handle_client_message(self, msg: object) -> None:
         """Client control messages. ``set_model`` switches the agent's model for

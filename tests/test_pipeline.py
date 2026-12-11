@@ -199,3 +199,23 @@ async def test_voice_switch_mid_reply():
                                           ("SPEAKING", "IDLE", "reply_done")]
     assert [e["voice"] for e in s.trace.of("agent_voice_switch")] == ["b|two"]
     assert not s.trace.of("state_ignored")
+
+
+class OpeningAgent(FakeAgent):
+    opening = "[session started]"
+
+
+async def test_agent_opens_the_session():
+    async def script(s):
+        await s.until(lambda: s.tracker.state is S.IDLE and s.tts.spoken)
+        await s.pause(0.3)
+
+    s = await run_session(script, agent=OpeningAgent(reply=lambda t: f"Hello first. {t}"))
+    assert sends(s.agent) == [("send", 1, "[session started]")]
+    assert s.trace.transitions() == [
+        ("IDLE", "PROCESSING_AGENT", "agent_opens"),
+        ("PROCESSING_AGENT", "GENERATING", "first_text"),
+        ("GENERATING", "SPEAKING", "bot_started"),
+        ("SPEAKING", "IDLE", "reply_done"),
+    ]
+    assert not s.trace.of("state_ignored")

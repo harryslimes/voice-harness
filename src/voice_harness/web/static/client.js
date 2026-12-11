@@ -71,6 +71,10 @@ function onTrace(e) {
   }
   if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
   if (e.ev === "agent_model") addBubble("note", `model → ${e.model}`, "note");
+  if (e.ev === "session_start") {
+    const mode = e.agent === "audition" ? "Voice audition" : e.agent === "openai" ? "Chat" : e.agent;
+    addBubble("note", `${mode} · ${e.model || "?"} · voice ${voiceLabel(e.voice)}`, "note");
+  }
   if (e.ev === "tts_voice") {
     addBubble("note", `voice → ${voiceLabel(e.voice)}`, "note");
     const sel = $("voice");

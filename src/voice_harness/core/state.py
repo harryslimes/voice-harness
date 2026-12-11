@@ -48,6 +48,7 @@ TRANSITIONS: dict[tuple[State, str], State] = {
     (S.LISTENING, "vad_stop"): S.PROCESSING_STT,
     (S.PROCESSING_STT, "vad_start"): S.LISTENING,  # resumed before turn ended
     (S.PROCESSING_STT, "user_turn"): S.PROCESSING_AGENT,
+    (S.IDLE, "agent_opens"): S.PROCESSING_AGENT,  # the agent speaks first (bridge.opening)
     (S.PROCESSING_STT, "empty_turn"): S.IDLE,
     (S.PROCESSING_AGENT, "continuation"): S.LISTENING,
     (S.GENERATING, "continuation"): S.LISTENING,
