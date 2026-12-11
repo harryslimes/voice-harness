@@ -3,88 +3,84 @@
 It speaks in one voice, asks what the user thinks, records the verdict against that
 voice (bridges/feedback.py, kept across sessions) and moves on, steering away from
 voices and models the user dislikes. It can also run A/B rounds between voices the
-user liked. Voice changes happen mid-reply: ``replies`` yields ``VoiceSwitch`` items
-between text chunks and the pipeline switches the TTS voice at exactly that point.
+user liked.
 
-Tools the model gets (OpenAI function calling, run in a loop within one turn):
-  switch_voice(voice_id)                      speak what follows in that voice
-  record_feedback(voice_id, rating, notes)    the user's verdict on a voice
-  record_ab(voice_a, voice_b, winner, notes)  the result of an A/B round
+The model acts through markers written inline in its reply, not tool calls:
+
+  {{voice:<id>}}                               speak what follows in that voice
+  {{rate:<id>|<1-5>|<notes>}}                  the user's verdict on a voice
+  {{ab:<id A>|<id B>|<a, b or tie>|<notes>}}   the result of an A/B round
+
+A marker's position in the text is where it takes effect, so a switch can't land
+after the words meant for the new voice, and each turn is one streamed response with
+no tool round trips (with tools, Qwen wrote the next voice's introduction before
+calling switch_voice, then repeated it after the result). Markers are stripped from
+the speech; ``replies`` yields ``VoiceSwitch`` items at the switch points and the
+pipeline changes the TTS voice exactly there.
 """
 
 from __future__ import annotations
 
-import json
+import re
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
 from voice_harness.bridges.base import VoiceSwitch
 from voice_harness.bridges.feedback import FeedbackStore
-from voice_harness.bridges.openai_compat import OpenAICompatAgent
+from voice_harness.bridges.openai_compat import OpenAICompatAgent, _delta_text
 
 MODEL_NAMES = {"kokoro": "Kokoro", "omnivoice": "OmniVoice", "voxcpm2": "VoxCPM2",
                "voxcpm": "VoxCPM 1.5"}
-MAX_TOOL_ROUNDS = 6
 
 AUDITION_PROMPT = """\
-You are running a voice audition with the user, by voice. Your words are read aloud by a \
-text-to-speech voice that you can change with the switch_voice tool. The goal is to find the \
-voice the user likes best.
+You are running a voice audition with the user, by voice. Everything you write is read aloud \
+by a text-to-speech voice, and you control which voice with markers in your text. The goal is \
+to find the voice the user likes best.
+
+Markers (never read aloud; write them exactly, with a voice id from the list):
+  {{{{voice:ID}}}}               everything after it is spoken in voice ID
+  {{{{rate:ID|N|notes}}}}        record the user's verdict on voice ID: N from 1 (awful) to 5 \
+(love it); notes = their reasons in a few words
+  {{{{ab:ID_A|ID_B|W|notes}}}}   record an A/B round; W is a, b or tie
 
 How to run it:
-- To try a voice: call switch_voice, then (in that voice) say which voice it is in plain words, \
-for example "This is the cloned voice samantha two, on OmniVoice.", then talk naturally for two \
-to four sentences about something light and varied (not about voices) so they can hear it, then \
-ask what they think. Keep it short.
-- Only when the user gives an opinion about a voice they heard, call record_feedback for that voice \
-(never before they have said what they think, and never on the opening turn), \
-with a rating from 1 (awful) to 5 (love it) that matches their words, and their reasons in a few \
-words. Then pick the next voice and try it.
-- Choose wisely: use the feedback summary below. Stop offering voices and whole models the user \
-has rated badly or keeps criticising; try more voices similar to the ones they liked (same model, \
-same clip, step variants). Don't repeat a voice they've already judged unless they ask.
+- To try a voice, put its voice marker FIRST, then everything meant for that voice, for example: \
+"{{{{voice:omnivoice|clone:samantha_02}}}}This is the cloned voice samantha two, on OmniVoice. ..." \
+Introduce it in plain words, talk naturally for two to four sentences about something light and \
+varied (not about voices), then ask what they think. Never introduce a voice before its marker, \
+and never say the same introduction twice.
+- When the user gives an opinion about the voice they just heard, write a rate marker for that \
+voice (only then: never before they have said what they think). Acknowledge it briefly in the \
+current voice, then put the next voice's marker and try it, all in the same reply.
+- Choose wisely: use the feedback below. Stop offering voices and whole models the user has rated \
+badly or keeps criticising; try more voices like the ones they liked (same model, same clip, step \
+variants such as ID@32 for OmniVoice clones). Don't repeat a voice they've already judged unless \
+they ask.
 - The user may ask for a particular voice, model or kind of voice; do that.
-- A/B round, when the user asks or once they like at least three voices: pick two liked voices \
-and say the same short sentence in each, announcing "Voice A" and "Voice B" (switch_voice before \
-each). Ask which they prefer, then call record_ab. Use the A/B scores to narrow down to a winner.
-- The user can interrupt you at any time; if they say stop or that's enough, stop talking about \
-the current voice and ask what they want next.
-- Never read voice ids aloud; say the label and model in natural words. No markdown.
+- A/B round, when the user asks or once they like at least three voices: put voice A's marker, \
+say "This is voice A" and one short sentence; put voice B's marker, say "This is voice B" and the \
+same sentence; ask which they prefer. When they answer, write an ab marker.
+- The user can interrupt you at any time; if they say stop or that's enough, stop and ask what \
+they want next.
+- Never say voice ids aloud; use the label and model in natural words. No markdown, no lists.
 - Lines in square brackets in the user role come from the app, not the user.
 
 Current voice: {current}
 
-Voices (id | model | label | feedback):
+Voices (id | model | label | feedback so far):
 {catalogue}
 
 Feedback by model (ratings, mean out of 5): {models}
 """
 
-TOOLS = [
-    {"type": "function", "function": {
-        "name": "switch_voice",
-        "description": "Speak everything after this call in another TTS voice.",
-        "parameters": {"type": "object", "properties": {
-            "voice_id": {"type": "string", "description": "A voice id from the list."}},
-            "required": ["voice_id"]}}},
-    {"type": "function", "function": {
-        "name": "record_feedback",
-        "description": "Store the user's verdict on a voice they just heard.",
-        "parameters": {"type": "object", "properties": {
-            "voice_id": {"type": "string"},
-            "rating": {"type": "integer", "minimum": 1, "maximum": 5,
-                       "description": "1 awful ... 5 love it, from the user's words."},
-            "notes": {"type": "string", "description": "Their reasons, in a few words."}},
-            "required": ["voice_id", "rating"]}}},
-    {"type": "function", "function": {
-        "name": "record_ab",
-        "description": "Store the result of an A/B round between two voices.",
-        "parameters": {"type": "object", "properties": {
-            "voice_a": {"type": "string"}, "voice_b": {"type": "string"},
-            "winner": {"type": "string", "enum": ["a", "b", "tie"]},
-            "notes": {"type": "string"}},
-            "required": ["voice_a", "voice_b", "winner"]}}},
-]
+OPENING = ("[The voice audition has just started and the user is listening. Greet them in one "
+           "short sentence and say this is a voice audition: you'll try voices and they tell you "
+           "what they think. Then try the current voice first: its voice marker, then introduce "
+           "it and talk a little.]")
+
+MARKER = re.compile(r"\{\{\s*(voice|rate|ab)\s*:\s*([^{}]*?)\s*\}\}")
+MAX_MARKER = 300  # an unclosed "{{" longer than this is just text
 
 
 def model_name(voice_id: str) -> str:
@@ -92,11 +88,52 @@ def model_name(voice_id: str) -> str:
     return MODEL_NAMES.get(backend, backend)
 
 
-OPENING = ("[The voice audition session has just started and the user is listening; this "
-           "line is from the app, not the user. Greet them in one short sentence, say this is a "
-           "voice audition where you'll try different voices and they tell you what they think, "
-           "then try the current voice first (the one the user picked); call switch_voice with "
-           "its id before introducing it.]")
+@dataclass
+class Marker:
+    kind: str
+    raw: str  # the text after "kind:"; voice ids contain "|", so it is parsed per kind
+
+    def ids_then(self, n_ids: int) -> tuple[list[str], list[str]]:
+        """Split into ``n_ids`` voice ids (each ``backend|voice``) and the remaining fields."""
+        parts = [p.strip() for p in self.raw.split("|")]
+        ids = ["|".join(parts[2 * i: 2 * i + 2]) for i in range(n_ids)]
+        return ids, parts[2 * n_ids:]
+
+
+class MarkerStream:
+    """Splits streamed text into speech and markers, holding back a partial ``{{...``."""
+
+    def __init__(self):
+        self._buf = ""
+
+    def feed(self, text: str) -> list[str | Marker]:
+        self._buf += text
+        out: list[str | Marker] = []
+        while True:
+            start = self._buf.find("{{")
+            if start < 0:
+                keep = 1 if self._buf.endswith("{") else 0  # may start a marker
+                if len(self._buf) > keep:
+                    out.append(self._buf[: len(self._buf) - keep])
+                    self._buf = self._buf[len(self._buf) - keep:]
+                return out
+            if start:
+                out.append(self._buf[:start])
+                self._buf = self._buf[start:]
+            m = MARKER.match(self._buf)
+            if m:
+                out.append(Marker(m.group(1), m.group(2).strip()))
+                self._buf = self._buf[m.end():]
+                continue
+            if "}}" in self._buf or len(self._buf) > MAX_MARKER:
+                out.append(self._buf[:2])  # not a marker after all
+                self._buf = self._buf[2:]
+                continue
+            return out  # wait for the rest of the marker
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return rest
 
 
 class AuditionAgent(OpenAICompatAgent):
@@ -114,6 +151,8 @@ class AuditionAgent(OpenAICompatAgent):
         self.current_voice = current_voice
         self.store = store or FeedbackStore()
         self.session = session or time.strftime("%Y%m%d-%H%M%S")
+        self.events: list[dict] = []  # markers acted on or rejected
+        self.on_event: Callable[[dict], None] | None = None  # e.g. the session trace
 
     async def catalogue(self) -> dict[str, str]:
         if self._catalogue is None:
@@ -122,6 +161,10 @@ class AuditionAgent(OpenAICompatAgent):
             self._catalogue = {v["id"]: v.get("description") or v["id"] for v in listed
                                if "@" not in v["id"]}
         return self._catalogue
+
+    def known(self, vid: str) -> bool:
+        cat = self._catalogue or {}
+        return vid in cat or vid.split("@", 1)[0] in cat
 
     async def system(self) -> str:
         cat = await self.catalogue()
@@ -153,92 +196,73 @@ class AuditionAgent(OpenAICompatAgent):
             return
         messages = [{"role": "system", "content": await self.system()},
                     *self.history.messages(), {"role": "user", "content": turn.user}]
-        for _ in range(MAX_TOOL_ROUNDS):
-            calls: dict[int, dict] = {}
-            content = ""
-            body = {"model": self.model, "messages": messages, "stream": True, "tools": TOOLS}
-            if self.temperature is not None:
-                body["temperature"] = self.temperature
-            async with self._http.stream("POST", f"{self.base_url}/chat/completions", json=body) as r:
-                if r.status_code >= 400:
-                    detail = (await r.aread()).decode(errors="replace")[:300]
-                    raise RuntimeError(f"agent HTTP {r.status_code}: {detail}")
-                async for line in r.aiter_lines():
-                    if turn_id in self._cancelled or turn.heard is not None:
-                        return
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    text, tool_deltas = _parse(data)
-                    for d in tool_deltas:
-                        c = calls.setdefault(d.get("index", 0), {"id": "", "name": "", "args": ""})
-                        c["id"] = d.get("id") or c["id"]
-                        fn = d.get("function") or {}
-                        c["name"] += fn.get("name") or ""
-                        c["args"] += fn.get("arguments") or ""
-                    if text:
-                        content += text
-                        turn.reply += text
-                        yield text
-            if not calls:
-                break
-            ordered = [calls[i] for i in sorted(calls)]
-            messages.append({"role": "assistant", "content": content or None, "tool_calls": [
-                {"id": c["id"] or f"call_{i}", "type": "function",
-                 "function": {"name": c["name"], "arguments": c["args"] or "{}"}}
-                for i, c in enumerate(ordered)]})
-            for i, c in enumerate(ordered):
-                result, switch = await self._run_tool(c["name"], c["args"])
-                if switch is not None:
-                    yield switch
-                messages.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
-                                 "content": json.dumps(result)})
-            if content and not content.endswith((" ", "\n")):
-                turn.reply += " "
-                yield " "  # keep sentences apart in the transcript across the switch
+        body = {"model": self.model, "messages": messages, "stream": True}
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
+        stream = MarkerStream()
+        async with self._http.stream("POST", f"{self.base_url}/chat/completions", json=body) as r:
+            if r.status_code >= 400:
+                detail = (await r.aread()).decode(errors="replace")[:300]
+                raise RuntimeError(f"agent HTTP {r.status_code}: {detail}")
+            async for line in r.aiter_lines():
+                if turn_id in self._cancelled or turn.heard is not None:
+                    return
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                text = _delta_text(data)
+                if not text:
+                    continue
+                turn.reply += text  # history keeps the markers, so the model sees its own pattern
+                for item in stream.feed(text):
+                    if isinstance(item, str):
+                        yield item
+                    else:
+                        switch = self._act(item)
+                        if switch is not None:
+                            yield switch
+        rest = stream.flush()
+        if rest:
+            yield rest
         if turn_id not in self._cancelled and turn.heard is None:
             self.history.commit(turn)
 
-    async def _run_tool(self, name: str, raw: str) -> tuple[dict, VoiceSwitch | None]:
+    def _act(self, m: Marker) -> VoiceSwitch | None:
+        n = len(self.events)
+        switch = self._apply(m)
+        if self.on_event is not None:
+            for e in self.events[n:]:
+                self.on_event(e)
+        return switch
+
+    def _apply(self, m: Marker) -> VoiceSwitch | None:
         try:
-            args = json.loads(raw or "{}")
-        except json.JSONDecodeError:
-            return {"error": "arguments were not valid JSON"}, None
-        cat = await self.catalogue()
-        if name == "switch_voice":
-            vid = str(args.get("voice_id", ""))
-            base = vid.split("@", 1)[0]
-            if vid not in cat and base not in cat:
-                return {"error": f"unknown voice {vid!r}; use an id from the list"}, None
-            self.current_voice = vid
-            label = cat.get(vid) or cat.get(base, vid)
-            return {"ok": True, "now_speaking_as": label, "model": model_name(vid)}, VoiceSwitch(vid)
-        if name == "record_feedback":
-            vid = str(args.get("voice_id") or self.current_voice)
-            rating = args.get("rating")
-            self.store.rate(vid, int(rating) if rating is not None else None,
-                            str(args.get("notes", "")), self.session)
-            return {"ok": True, "recorded_for": vid}, None
-        if name == "record_ab":
-            try:
-                self.store.compare(str(args["voice_a"]), str(args["voice_b"]),
-                                   str(args["winner"]), str(args.get("notes", "")), self.session)
-            except (KeyError, ValueError) as e:
-                return {"error": str(e)}, None
-            return {"ok": True, "elo": {k: round(v) for k, v in self.store.elo().items()
-                                        if k in (args["voice_a"], args["voice_b"])}}, None
-        return {"error": f"unknown tool {name!r}"}, None
-
-
-def _parse(data: str) -> tuple[str, list[dict]]:
-    try:
-        chunk = json.loads(data)
-    except json.JSONDecodeError:
-        return "", []
-    choices = chunk.get("choices") or []
-    if not choices:
-        return "", []
-    delta = choices[0].get("delta") or {}
-    return delta.get("content") or "", delta.get("tool_calls") or []
+            if m.kind == "voice":
+                vid = m.raw
+                if not self.known(vid):
+                    raise ValueError(f"unknown voice {vid!r}")
+                self.current_voice = vid
+                self.events.append({"marker": "voice", "voice": vid})
+                return VoiceSwitch(vid)
+            if m.kind == "rate":
+                (vid,), rest = m.ids_then(1)
+                if not self.known(vid):
+                    raise ValueError(f"unknown voice {vid!r}")
+                digits = re.sub(r"\D", "", rest[0]) if rest else ""
+                rating = int(digits[0]) if digits else None
+                self.store.rate(vid, rating, "|".join(rest[1:]), self.session)
+                self.events.append({"marker": "rate", "voice": vid, "rating": rating})
+                return None
+            if m.kind == "ab":
+                (va, vb), rest = m.ids_then(2)
+                if not rest or not (self.known(va) and self.known(vb)):
+                    raise ValueError(f"bad ab marker {m.raw!r}")
+                winner = rest[0].lower()
+                self.store.compare(va, vb, winner, "|".join(rest[1:]), self.session)
+                self.events.append({"marker": "ab", "a": va, "b": vb, "winner": winner})
+                return None
+        except (ValueError, IndexError) as e:
+            self.events.append({"marker": m.kind, "error": str(e)})
+        return None

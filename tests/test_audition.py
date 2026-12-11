@@ -1,49 +1,35 @@
-"""Voice audition agent: tool loop, voice switches, feedback store."""
+"""Voice audition agent: inline markers, voice switches, feedback store."""
 
 import json
 
 import httpx
 
-from voice_harness.bridges.audition import AuditionAgent
+from voice_harness.bridges.audition import AuditionAgent, Marker, MarkerStream
 from voice_harness.bridges.base import VoiceSwitch
 from voice_harness.bridges.feedback import FeedbackStore
 
 VOICES = [
     {"id": "kokoro|af_heart", "description": "Heart (American, Female)"},
+    {"id": "kokoro|af_bella", "description": "Bella (American, Female)"},
     {"id": "omnivoice|clone:samantha_02", "description": "Cloned: samantha_02 (16 steps)"},
     {"id": "omnivoice|clone:samantha_02@32", "description": "Cloned: samantha_02 (32 steps)"},
     {"id": "voxcpm2|clone:her", "description": "Cloned: her (VoxCPM2)"},
 ]
 
 
-def text_chunks(*parts: str) -> list[dict]:
-    return [{"choices": [{"delta": {"content": p}}]} for p in parts]
-
-
-def tool_call(name: str, args: dict, index: int = 0, call_id: str = "c1") -> list[dict]:
-    raw = json.dumps(args)
-    half = len(raw) // 2  # arguments arrive in pieces
-    return [
-        {"choices": [{"delta": {"tool_calls": [
-            {"index": index, "id": call_id, "type": "function",
-             "function": {"name": name, "arguments": raw[:half]}}]}}]},
-        {"choices": [{"delta": {"tool_calls": [
-            {"index": index, "function": {"arguments": raw[half:]}}]}}]},
-    ]
-
-
-def sse(chunks: list[dict]) -> bytes:
-    return ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+def sse(*parts: str) -> bytes:
+    lines = [f"data: {json.dumps({'choices': [{'delta': {'content': p}}]})}\n\n" for p in parts]
+    return ("".join(lines) + "data: [DONE]\n\n").encode()
 
 
 class Server:
-    def __init__(self, rounds: list[list[dict]]):
-        self.rounds = rounds
+    def __init__(self, replies: list[list[str]]):
+        self.replies = replies
         self.requests: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
-        return httpx.Response(200, content=sse(self.rounds.pop(0)))
+        return httpx.Response(200, content=sse(*self.replies.pop(0)))
 
 
 async def voices():
@@ -58,56 +44,76 @@ def agent(server: Server, tmp_path) -> AuditionAgent:
 
 
 async def run(a, turn_id):
-    return [d async for d in a.replies(turn_id)]
+    out = []
+    for d in [d async for d in a.replies(turn_id)]:
+        if isinstance(d, str) and out and isinstance(out[-1], str):
+            out[-1] += d  # join text chunks for readable asserts
+        else:
+            out.append(d)
+    return out
 
 
-async def test_feedback_then_switch_mid_reply(tmp_path):
-    s = Server([
-        text_chunks("Noted. ")
-        + tool_call("record_feedback", {"voice_id": "kokoro|af_heart", "rating": 2,
-                                        "notes": "too flat"})
-        + tool_call("switch_voice", {"voice_id": "omnivoice|clone:samantha_02"}, index=1,
-                    call_id="c2"),
-        text_chunks("This is samantha two, on OmniVoice."),
-    ])
+def test_marker_stream_splits_markers_across_chunks():
+    s = MarkerStream()
+    out = []
+    for chunk in ["Noted. {{ra", "te:kokoro|af_heart|2|flat}} Next {", "{voice:kokoro|af_bella}}Hi", " there {not a marker}"]:
+        out += s.feed(chunk)
+    out.append(s.flush())
+    text = "".join(x for x in out if isinstance(x, str))
+    marks = [x for x in out if isinstance(x, Marker)]
+    assert text == "Noted.  Next Hi there {not a marker}"
+    assert marks == [Marker("rate", "kokoro|af_heart|2|flat"), Marker("voice", "kokoro|af_bella")]
+    assert marks[0].ids_then(1) == (["kokoro|af_heart"], ["2", "flat"])
+
+
+async def test_feedback_then_switch_in_one_reply(tmp_path):
+    s = Server([["Got it, too flat. {{rate:kokoro|af_heart|2|too flat}}",
+                 "{{voice:omnivoice|clone:samantha_02}}This is samantha two, on OmniVoice."]])
     a = agent(s, tmp_path)
     await a.send_user_turn("meh, it's flat", 1)
     out = await run(a, 1)
-    assert out == ["Noted. ", VoiceSwitch("omnivoice|clone:samantha_02"),
+    assert out == ["Got it, too flat. ", VoiceSwitch("omnivoice|clone:samantha_02"),
                    "This is samantha two, on OmniVoice."]
+    assert len(s.requests) == 1 and "tools" not in s.requests[0]  # one response, no tool rounds
     assert a.current_voice == "omnivoice|clone:samantha_02"
-    # The second request carries the tool calls and their results.
-    msgs = s.requests[1]["messages"]
-    assert msgs[-3]["tool_calls"][0]["function"]["name"] == "record_feedback"
-    assert [m["role"] for m in msgs[-2:]] == ["tool", "tool"]
-    # Feedback persisted and shows in the next system prompt.
-    store = FeedbackStore(tmp_path / "fb.json")
-    assert store.summary()["kokoro|af_heart"].mean == 2
-    assert "rated 2.0/5 x1" in await a.system() and "too flat" in await a.system()
-    assert "Current voice: omnivoice|clone:samantha_02" in await a.system()
+    assert FeedbackStore(tmp_path / "fb.json").summary()["kokoro|af_heart"].mean == 2
+    prompt = await a.system()
+    assert "rated 2.0/5 x1" in prompt and "too flat" in prompt
+    assert "Current voice: omnivoice|clone:samantha_02" in prompt
+    # History keeps the markers so the model sees its own pattern next turn.
+    assert "{{voice:omnivoice|clone:samantha_02}}" in a.history.messages()[-1]["content"]
 
 
-async def test_catalogue_hides_step_variants_but_accepts_them(tmp_path):
-    s = Server([tool_call("switch_voice", {"voice_id": "omnivoice|clone:samantha_02@32"}),
-                text_chunks("Thirty two steps now.")])
+async def test_step_variants_hidden_but_accepted(tmp_path):
+    s = Server([["{{voice:omnivoice|clone:samantha_02@32}}Thirty two steps now."]])
     a = agent(s, tmp_path)
     prompt = await a.system()
-    assert "samantha_02@32" not in prompt and "omnivoice|clone:samantha_02 |" in prompt
+    assert "samantha_02@32" not in prompt.split("Voices (")[1]
     await a.send_user_turn("try more steps", 1)
-    out = await run(a, 1)
-    assert out[0] == VoiceSwitch("omnivoice|clone:samantha_02@32")
+    assert (await run(a, 1))[0] == VoiceSwitch("omnivoice|clone:samantha_02@32")
 
 
-async def test_unknown_voice_is_refused(tmp_path):
-    s = Server([tool_call("switch_voice", {"voice_id": "nope|x"}), text_chunks("Sorry.")])
+async def test_unknown_voice_marker_is_dropped(tmp_path):
+    s = Server([["{{voice:nope|x}}Still me."]])
     a = agent(s, tmp_path)
+    seen = []
+    a.on_event = seen.append
     await a.send_user_turn("try nope", 1)
-    out = await run(a, 1)
-    assert out == ["Sorry."] and a.current_voice == "kokoro|af_heart"
-    assert "unknown voice" in s.requests[1]["messages"][-1]["content"]
+    assert await run(a, 1) == ["Still me."]
+    assert a.current_voice == "kokoro|af_heart" and "unknown voice" in seen[0]["error"]
 
 
-async def test_ab_updates_elo(tmp_path):
+async def test_ab_marker_and_elo(tmp_path):
+    s = Server([["B it is. {{ab:kokoro|af_bella|omnivoice|clone:samantha_02|b|warmer}}"]])
+    a = agent(s, tmp_path)
+    await a.send_user_turn("the second one", 1)
+    await run(a, 1)
+    assert a.events[-1] == {"marker": "ab", "a": "kokoro|af_bella",
+                            "b": "omnivoice|clone:samantha_02", "winner": "b"}
+    assert FeedbackStore(tmp_path / "fb.json").summary()["omnivoice|clone:samantha_02"].ab_wins == 1
+
+
+def test_store_elo(tmp_path):
     store = FeedbackStore(tmp_path / "fb.json")
     store.compare("omnivoice|clone:samantha_02", "voxcpm2|clone:her", "a")
     store.compare("omnivoice|clone:samantha_02", "voxcpm2|clone:her", "a")

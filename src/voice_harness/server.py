@@ -305,6 +305,8 @@ async def run_session(
     )
     if hasattr(agent, "current_voice"):
         agent.current_voice = components.tts.voice_spec
+    if hasattr(agent, "on_event"):
+        agent.on_event = lambda e: trace.emit("audition_marker", **e)
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),

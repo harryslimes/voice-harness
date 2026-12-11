@@ -150,11 +150,12 @@ async def run_session(
     agent: FakeAgent | None = None,
     stt: BurstSTT | None = None,
     smart_turn: ScriptedSmartTurn | None = None,
+    tts: SilentTTS | None = None,
     trace_path=None,
 ) -> Session:
     components = Components(
         stt=stt or BurstSTT(),
-        tts=SilentTTS(),
+        tts=tts or SilentTTS(),
         vad=EnergyVAD(),
         turn_analyzer=smart_turn or ScriptedSmartTurn(),
     )
