@@ -118,8 +118,12 @@ async function start() {
   $("talk").disabled = true;
   setStatus("starting…");
   try {
+    // With echo cancellation on, Android Chrome puts audio into voice-call mode and
+    // playback goes through the narrowband call path. Headphones mode opens the mic
+    // with no processing so playback stays full quality.
+    const processed = !$("headphones").checked;
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { channelCount: 1, echoCancellation: processed, noiseSuppression: processed, autoGainControl: processed },
     });
   } catch (err) {
     setStatus(`Microphone blocked: ${err.message}. The page must be on https:// or http://localhost.`, "error");
@@ -260,3 +264,14 @@ $("copy").onclick = copyTrace;
 loadModels();
 loadVoices();
 setState("IDLE");
+
+// -- headphones mode ------------------------------------------------------
+const HEADPHONES_KEY = "vh.headphones";
+(() => {
+  const box = $("headphones");
+  try { box.checked = localStorage.getItem(HEADPHONES_KEY) === "1"; } catch {}
+  box.addEventListener("change", () => {
+    try { localStorage.setItem(HEADPHONES_KEY, box.checked ? "1" : "0"); } catch {}
+    if (micStream) setStatus("Headphones setting applies from the next Start", "");
+  });
+})();
