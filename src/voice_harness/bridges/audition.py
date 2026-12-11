@@ -22,6 +22,7 @@ pipeline changes the TTS voice exactly there.
 from __future__ import annotations
 
 import re
+import os
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ AUDITION_PROMPT = """\
 You are running a voice audition with the user, by voice. Everything you write is read aloud \
 by a text-to-speech voice, and you control which voice with markers in your text. The goal is \
 to find the best cloned voice: the list below has every clone, i.e. each source clip cloned by \
-each model (OmniVoice, Breeze, VoxCPM2, VoxCPM 1.5). Only use voices from this list. Comparing the same \
+each model ({model_list}). Only use voices from this list. Comparing the same \
 clip across models, and different clips on the model the user prefers, are both useful.
 
 Markers (never read aloud; write them exactly, with a voice id from the list):
@@ -85,10 +86,17 @@ MARKER = re.compile(r"\{\{\s*(voice|rate|ab)\s*:\s*([^{}]*?)\s*\}\}")
 MAX_MARKER = 300  # an unclosed "{{" longer than this is just text
 
 
-def is_clone(voice_id: str) -> bool:
-    """Cloned voices only: the audition is for choosing the best clone. VoxCPM 1.5's LAN
-    server has one voice, a clone, under a plain id."""
-    return "|clone:" in voice_id or voice_id.startswith("voxcpm|")
+# Models the audition offers (VH_AUDITION_MODELS, comma-separated backend names). The
+# VoxCPM models are left out by default: the user judged them not good enough.
+AUDITION_MODELS = tuple(m.strip() for m in os.getenv("VH_AUDITION_MODELS", "omnivoice,breeze").split(",")
+                        if m.strip())
+
+
+def is_clone(voice_id: str, models: tuple[str, ...] = AUDITION_MODELS) -> bool:
+    """Cloned voices from the audition's models only: the audition is for choosing the best
+    clone. VoxCPM 1.5's LAN server has one voice, a clone, under a plain id."""
+    backend = voice_id.split("|", 1)[0]
+    return backend in models and ("|clone:" in voice_id or backend == "voxcpm")
 
 
 def model_name(voice_id: str) -> str:
@@ -152,8 +160,9 @@ class AuditionAgent(OpenAICompatAgent):
     opening = OPENING
 
     def __init__(self, *, voices: Callable, current_voice: str, store: FeedbackStore | None = None,
-                 session: str = "", **kwargs):
+                 session: str = "", models: tuple[str, ...] = AUDITION_MODELS, **kwargs):
         super().__init__(**kwargs)
+        self.models = tuple(models)
         self._voices_fn = voices
         self._catalogue: dict[str, str] | None = None
         self.current_voice = current_voice
@@ -167,12 +176,12 @@ class AuditionAgent(OpenAICompatAgent):
             listed = await self._voices_fn()
             # Clones only; OmniVoice step variants (@32) are reachable by asking.
             self._catalogue = {v["id"]: v.get("description") or v["id"] for v in listed
-                               if is_clone(v["id"]) and "@" not in v["id"]}
+                               if is_clone(v["id"], self.models) and "@" not in v["id"]}
         return self._catalogue
 
     def known(self, vid: str) -> bool:
         cat = self._catalogue or {}
-        return is_clone(vid) and (vid in cat or vid.split("@", 1)[0] in cat)
+        return is_clone(vid, self.models) and (vid in cat or vid.split("@", 1)[0] in cat)
 
     async def system(self) -> str:
         cat = await self.catalogue()
@@ -192,11 +201,13 @@ class AuditionAgent(OpenAICompatAgent):
                 fb = ", ".join(bits)
             lines.append(f"{vid} | {model_name(vid)} | {label} | {fb or 'not heard yet'}")
         models = ", ".join(f"{MODEL_NAMES.get(m, m)} {n} x {mean:.1f}"
-                           for m, (n, mean) in self.store.model_summary().items()) or "none yet"
+                           for m, (n, mean) in self.store.model_summary().items()
+                           if m in self.models) or "none yet"
         cur = self.current_voice
         return AUDITION_PROMPT.format(
             current=f"{cur} ({model_name(cur)}, {cat.get(cur, 'unlisted')})",
-            catalogue="\n".join(lines), models=models)
+            catalogue="\n".join(lines), models=models,
+            model_list=", ".join(MODEL_NAMES.get(m, m) for m in self.models))
 
     async def replies(self, turn_id: int) -> AsyncIterator[str | VoiceSwitch]:
         turn = self.history.pending(turn_id)

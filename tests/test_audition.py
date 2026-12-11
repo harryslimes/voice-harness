@@ -39,7 +39,7 @@ async def voices():
 def agent(server: Server, tmp_path) -> AuditionAgent:
     return AuditionAgent(base_url="http://x/v1", model="m", api_key="k",
                          transport=httpx.MockTransport(server.handler), voices=voices,
-                         current_voice="voxcpm2|clone:her",
+                         current_voice="voxcpm2|clone:her", models=("omnivoice", "voxcpm2"),
                          store=FeedbackStore(tmp_path / "fb.json"), session="s1")
 
 
@@ -134,3 +134,11 @@ async def test_catalogue_is_clones_only(tmp_path):
     await a.send_user_turn("try bella", 1)
     assert await run(a, 1) == ["Still the clone."]  # non-clone switch refused
     assert "unknown voice" in a.events[-1]["error"]
+
+
+async def test_default_models_leave_out_voxcpm(tmp_path):
+    a = AuditionAgent(base_url="http://x/v1", model="m", api_key="k", voices=voices,
+                      current_voice="omnivoice|clone:samantha_02", store=FeedbackStore(tmp_path / "fb.json"))
+    voices_part = (await a.system()).split("Voices (")[1]
+    assert "omnivoice|clone:samantha_02 |" in voices_part and "voxcpm2|" not in voices_part
+    assert not a.known("voxcpm2|clone:her") and a.known("omnivoice|clone:samantha_02@32")
