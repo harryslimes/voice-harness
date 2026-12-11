@@ -157,7 +157,8 @@ async def test_code_blocks_are_not_spoken():
     s = await run_session(script, agent=FakeAgent(reply=lambda t: reply))
     spoken = " ".join(s.tts.spoken)
     assert "print" not in spoken
-    assert "Then edit file.py, e.g. line 3." in s.tts.spoken
+    assert "Then edit file.py, e.g. line 3." in spoken  # sentence splitting kept "file.py" and "e.g." intact
+    assert spoken.endswith("Done.")  # the short "Done." joins the sentence before it
 
 
 def test_parse_voice():
