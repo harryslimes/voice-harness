@@ -192,7 +192,22 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
             "<th>Rating</th><th>A/B won–lost</th><th>Elo</th><th>Latest notes</th></tr></thead>"
             f"<tbody>{fb_rows}</tbody></table></div></details>" if fb_rows else ""
         )
-        sections = feedback + live + "".join(
+        para_idx = SAMPLES / "paragraph" / "index.json"
+        paragraph = ""
+        if para_idx.exists():
+            pi = json.loads(para_idx.read_text())
+            prow = "".join(
+                f"<tr><th>{html.escape(r['label'])}<small>{html.escape(r.get('note', ''))}</small></th>"
+                f'<td><audio controls preload="none" src="/samples/files/paragraph/{r["key"]}.wav"></audio></td></tr>'
+                for r in pi["rows"]
+            )
+            paragraph = (
+                f"<details open><summary>{html.escape(pi.get('title', 'Long paragraph'))} "
+                f"<span>{html.escape(pi.get('subtitle', ''))}</span></summary>"
+                f"<p class=para>{html.escape(pi.get('text', ''))}</p>"
+                f"<div class=wrap><table><tbody>{prow}</tbody></table></div></details>"
+            )
+        sections = feedback + paragraph + live + "".join(
             f"<details open><summary>{html.escape(model)} <span>{len(rows)}</span></summary>"
             f'<div class=wrap><table><thead><tr><th></th>{head}</tr></thead>'
             f"<tbody>{''.join(rows)}</tbody></table></div></details>"
@@ -204,7 +219,7 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 @media(prefers-color-scheme:dark){{body{{background:#141414;color:#ecece8}}}}
 .wrap{{overflow-x:auto}}table{{border-collapse:collapse}}th,td{{padding:8px;border-bottom:1px solid #8884;
 text-align:left;vertical-align:middle}}thead th{{font-weight:500;font-size:12px;max-width:260px}}
-tbody th{{white-space:nowrap}}td.notes{{min-width:220px;max-width:420px;white-space:normal;overflow-wrap:anywhere}}small{{display:block;opacity:.6;font-weight:400}}audio{{width:220px}}
+tbody th{{white-space:nowrap}}p.para{{max-width:720px;opacity:.75;font-size:13px;line-height:1.5}}td.notes{{min-width:220px;max-width:420px;white-space:normal;overflow-wrap:anywhere}}small{{display:block;opacity:.6;font-weight:400}}audio{{width:220px}}
 details{{margin:12px 0;border:1px solid #8884;border-radius:8px;padding:4px 12px}}
 summary{{cursor:pointer;font-weight:600;font-size:15px;padding:8px 0}}
 summary span{{font-weight:400;opacity:.6;font-size:12px;margin-left:6px}}
