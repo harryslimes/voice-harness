@@ -169,10 +169,11 @@ Optional voice backends (all selectable in the page's Voice dropdown):
 | --- | --- | --- |
 | OmniVoice | `services/omnivoice`, :4226 | cloning from `voices/*.wav` (+ `.txt` transcript), designed voices; FlashInfer kernels (`OMNIVOICE_FLASHINFER=0` to turn off): ~0.19 s/sentence at 16 steps, 2.1x the SDPA path |
 | VoxCPM2 | `services/voxcpm2`, :4227 | 2B, 48 kHz, streaming, cloning with transcript; ~1.35x real time on GB10, so too slow live there |
+| Breeze TTS 2 | `services/breeze`, :4228 | 3.5B, 24 kHz, streaming, cloning with transcript; int4 decoder (`BREEZE_INT4=` empty for bf16): 0.44x real time, first audio ~0.19 s, 7.2 GiB. Weights and outputs research / non-commercial only |
 | VoxCPM 1.5 | `scripts/voxcpm.sh`, :8999 | runs a VoxCPM checkout's LAN server (`VOXCPM_DIR` in `local.env`); real time on GB10 |
 
 Add a cloned voice with `uv run python scripts/add_voice.py clip.wav NAME` (trims,
-transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up). `voices/`
+transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up; Breeze reads clips per request). `voices/`
 is gitignored. `scripts/voice_samples.py` + `/samples` give a side-by-side
 listening page.
 

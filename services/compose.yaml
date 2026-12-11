@@ -83,6 +83,27 @@ services:
       retries: 40
       start_period: 900s
 
+  breeze:
+    build: ./breeze
+    image: voice-harness/breeze-tts:local
+    gpus: all
+    ipc: host
+    environment:
+      LISTEN_PORT: "4228"
+      BREEZE_INT4: ${BREEZE_INT4-mesmertech/Breeze-TTS-2-int4-hqq-g64}
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${BREEZE_PORT:-4228}:4228"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+      - ../voices:/voices:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4228/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 600s
+
 volumes:
   hf-cache:
   flashinfer-cache:

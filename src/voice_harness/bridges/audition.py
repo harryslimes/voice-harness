@@ -31,13 +31,13 @@ from voice_harness.bridges.feedback import FeedbackStore
 from voice_harness.bridges.openai_compat import OpenAICompatAgent, _delta_text
 
 MODEL_NAMES = {"kokoro": "Kokoro", "omnivoice": "OmniVoice", "voxcpm2": "VoxCPM2",
-               "voxcpm": "VoxCPM 1.5"}
+               "voxcpm": "VoxCPM 1.5", "breeze": "Breeze"}
 
 AUDITION_PROMPT = """\
 You are running a voice audition with the user, by voice. Everything you write is read aloud \
 by a text-to-speech voice, and you control which voice with markers in your text. The goal is \
 to find the best cloned voice: the list below has every clone, i.e. each source clip cloned by \
-each model (OmniVoice, VoxCPM2, VoxCPM 1.5). Only use voices from this list. Comparing the same \
+each model (OmniVoice, Breeze, VoxCPM2, VoxCPM 1.5). Only use voices from this list. Comparing the same \
 clip across models, and different clips on the model the user prefers, are both useful.
 
 Markers (never read aloud; write them exactly, with a voice id from the list):
