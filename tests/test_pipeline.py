@@ -158,3 +158,13 @@ async def test_code_blocks_are_not_spoken():
     spoken = " ".join(s.tts.spoken)
     assert "print" not in spoken
     assert "Then edit file.py, e.g. line 3." in s.tts.spoken
+
+
+def test_parse_voice():
+    from voice_harness.core.tts import TTSBackend, parse_voice
+
+    b = {"kokoro": TTSBackend("kokoro", "u", "af_heart"), "omnivoice": TTSBackend("omnivoice", "u", "auto")}
+    assert parse_voice("omnivoice|clone:her", b, "kokoro|af_heart") == ("omnivoice", "clone:her")
+    assert parse_voice("omnivoice", b, "kokoro|af_heart") == ("omnivoice", "auto")
+    assert parse_voice("nope|x", b, "kokoro|af_heart") == ("kokoro", "af_heart")
+    assert parse_voice(None, b, "kokoro|bf_emma") == ("kokoro", "bf_emma")

@@ -22,7 +22,7 @@ from voice_harness.core.playback import PlaybackObserver
 from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS, make_text_processor
 from voice_harness.core.state import TurnStateTracker
 from voice_harness.core.stt import ParakeetSTT, STTClient
-from voice_harness.core.tts import KokoroHttpTTSService
+from voice_harness.core.tts import HttpTTSService, TTSBackend
 from voice_harness.core.turn import TurnParams, TurnProcessor
 from voice_harness.core.turn_analyzer import make_smart_turn
 
@@ -32,9 +32,13 @@ class VoiceConfig:
     """Defaults follow Muse's tuned voice_config.json."""
 
     stt_url: str = "http://127.0.0.1:4224"
-    tts_url: str = "http://127.0.0.1:4225"
-    tts_voice: str = "af_heart"
-    tts_speed: float = 1.2
+    tts_backends: dict[str, TTSBackend] = field(
+        default_factory=lambda: {
+            "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2),
+            "omnivoice": TTSBackend("omnivoice", "http://127.0.0.1:4226", "auto", speed=1.0),
+        }
+    )
+    tts_default: str = "kokoro|af_heart"
     vad: VADParams = field(
         default_factory=lambda: VADParams(confidence=0.5, start_secs=0.2, stop_secs=0.2, min_volume=0.6)
     )
@@ -52,13 +56,14 @@ class Components:
     turn_analyzer: BaseTurnAnalyzer
 
 
-def default_components(cfg: VoiceConfig) -> Components:
+def default_components(cfg: VoiceConfig, *, voice: str | None = None, trace=None) -> Components:
     return Components(
         stt=ParakeetSTT(cfg.stt_url),
-        tts=KokoroHttpTTSService(
-            url=cfg.tts_url,
-            voice=cfg.tts_voice,
-            speed=cfg.tts_speed,
+        tts=HttpTTSService(
+            backends=cfg.tts_backends,
+            voice=voice,
+            default=cfg.tts_default,
+            trace=trace,
             skip_text_types=SKIP_TEXT_TYPES,
             text_transforms=TTS_TEXT_TRANSFORMS,
         ),

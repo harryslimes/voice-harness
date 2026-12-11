@@ -45,7 +45,7 @@ TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
 CLIENT_EVENTS = {
     "state", "stt_interim", "stt_final", "reply_end", "continuation", "barge_in",
     "interruption_confirmed", "interruption_discarded", "agent_error", "bridge_send",
-    "bridge_interrupted", "agent_model",
+    "bridge_interrupted", "agent_model", "tts_voice",
 }
 MODELS_TTL_S = 60.0
 
@@ -93,17 +93,30 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
             found = [default, *found]
         return {"models": found, "default": default}
 
+    @app.get("/api/voices")
+    async def voices():
+        """Voices from every TTS backend that is up (Kokoro, OmniVoice)."""
+        from voice_harness.core.tts import list_voices
+
+        return {"voices": await list_voices(cfg.tts_backends), "default": cfg.tts_default}
+
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
         await websocket.accept()
         model = (websocket.query_params.get("model") or "").strip()[:200] or None
-        await run_session(websocket, agent_kind, cfg, model=model)
+        voice = (websocket.query_params.get("voice") or "").strip()[:200] or None
+        await run_session(websocket, agent_kind, cfg, model=model, voice=voice)
 
     return app
 
 
 async def run_session(
-    websocket: WebSocket, agent_kind: str, cfg: VoiceConfig, *, model: str | None = None
+    websocket: WebSocket,
+    agent_kind: str,
+    cfg: VoiceConfig,
+    *,
+    model: str | None = None,
+    voice: str | None = None,
 ) -> None:
     trace_path = TRACE_DIR / f"session-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     worker: PipelineWorker | None = None
@@ -133,7 +146,7 @@ async def run_session(
         transport_out=transport.output(),
         bridge=agent,
         tracker=tracker,
-        components=default_components(cfg),
+        components=(components := default_components(cfg, voice=voice, trace=trace)),
         turn_params=cfg.turn,
     )
     worker = PipelineWorker(
@@ -149,7 +162,13 @@ async def run_session(
         await worker.cancel()
 
     logger.info(f"session started; trace {trace_path}")
-    trace.emit("session_start", agent=agent_kind, model=getattr(agent, "model", None), trace=str(trace_path))
+    trace.emit(
+        "session_start",
+        agent=agent_kind,
+        model=getattr(agent, "model", None),
+        voice=getattr(components.tts, "voice_spec", None),
+        trace=str(trace_path),
+    )
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     try:

@@ -19,3 +19,6 @@ traces/
 
 # Local config (tailnet hosts, key sourcing) — never commit
 local.env
+
+# Voice clone reference clips and cached prompts (private)
+voices/

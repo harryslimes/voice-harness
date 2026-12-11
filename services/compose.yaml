@@ -40,5 +40,26 @@ services:
       retries: 20
       start_period: 300s
 
+  omnivoice:
+    build: ./omnivoice
+    image: voice-harness/omnivoice-tts:local
+    gpus: all
+    environment:
+      LISTEN_PORT: "4226"
+      OMNIVOICE_REVISION: ${OMNIVOICE_REVISION:-3fc979d1cd72492cd679c5ac2611e0d7ac047ba1}
+      OMNIVOICE_STEPS: ${OMNIVOICE_STEPS:-16}
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${OMNIVOICE_PORT:-4226}:4226"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+      - ../voices:/voices
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4226/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 600s
+
 volumes:
   hf-cache:

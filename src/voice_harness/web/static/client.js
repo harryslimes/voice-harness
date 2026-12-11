@@ -71,6 +71,7 @@ function onTrace(e) {
   }
   if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
   if (e.ev === "agent_model") addBubble("note", `model → ${e.model}`, "note");
+  if (e.ev === "tts_voice") addBubble("note", `voice → ${e.voice}`, "note");
 }
 
 // -- playback: straight to the Web Audio destination at the device's native
@@ -135,8 +136,10 @@ async function start() {
   srcNode.connect(worklet).connect(sink).connect(micCtx.destination);
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const model = $("model").value;
-  const q = model ? `?model=${encodeURIComponent(model)}` : "";
+  const params = new URLSearchParams();
+  if ($("model").value) params.set("model", $("model").value);
+  if ($("voice").value) params.set("voice", $("voice").value);
+  const q = params.toString() ? `?${params}` : "";
   ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
@@ -218,7 +221,42 @@ $("model").onchange = () => {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "set_model", model }));
 };
 
+// -- voice picker: every voice from the TTS backends that are up.
+const VOICE_KEY = "vh.voice";
+
+async function loadVoices() {
+  let data;
+  try { data = await (await fetch("/api/voices")).json(); } catch { return; }
+  const voices = data.voices || [];
+  if (!voices.length) return;
+  const sel = $("voice");
+  sel.innerHTML = "";
+  const groups = new Map();
+  for (const v of voices) {
+    if (!groups.has(v.backend)) groups.set(v.backend, []);
+    groups.get(v.backend).push(v);
+  }
+  for (const [backend, vs] of groups) {
+    const og = document.createElement("optgroup");
+    og.label = backend === "omnivoice" ? "OmniVoice" : backend === "kokoro" ? "Kokoro" : backend;
+    for (const v of vs) og.appendChild(new Option(v.description, v.id));
+    sel.appendChild(og);
+  }
+  const ids = voices.map((v) => v.id);
+  let saved = null;
+  try { saved = localStorage.getItem(VOICE_KEY); } catch {}
+  sel.value = ids.includes(saved) ? saved : (ids.includes(data.default) ? data.default : ids[0]);
+  $("voice-wrap").hidden = false;
+}
+
+$("voice").onchange = () => {
+  const voice = $("voice").value;
+  try { localStorage.setItem(VOICE_KEY, voice); } catch {}
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "set_voice", voice }));
+};
+
 $("talk").onclick = start;
 $("copy").onclick = copyTrace;
 loadModels();
+loadVoices();
 setState("IDLE");

@@ -1,0 +1,145 @@
+"""OmniVoice TTS server, same API as services/tts (Kokoro).
+
+POST /synthesize  JSON {"text", "voice_id", "speed"=1.0}
+                  -> raw PCM16 24 kHz mono (headers X-Sample-Rate, X-Infer-Ms)
+GET  /voices      -> {"voices": [{"id", "description", "kind"}]}
+GET  /health      -> 200 once loaded, 503 while loading
+
+Voices:
+  clone:<name>   from /voices/<name>.wav (+ optional <name>.txt transcript);
+                 encoded once, cached as /voices/<name>.pt
+  design:<attrs> voice design from comma-separated attributes, e.g.
+                 "design:female, low pitch, british accent"
+  auto           the model picks a voice
+"""
+
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import numpy as np
+import torch
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, Response
+
+SAMPLE_RATE = 24000
+MODEL = os.getenv("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
+REVISION = os.getenv("OMNIVOICE_REVISION") or None
+NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "16"))
+VOICES_DIR = Path(os.getenv("OMNIVOICE_VOICES", "/voices"))
+DESIGNS = {
+    "design:female, american accent": "Designed: female, American",
+    "design:female, low pitch, british accent": "Designed: female, low, British",
+    "design:male, american accent": "Designed: male, American",
+    "design:male, low pitch, british accent": "Designed: male, low, British",
+}
+
+_model = None
+_prompts: dict[str, object] = {}
+_lock = threading.Lock()
+
+
+def _load_clones() -> None:
+    from omnivoice import VoiceClonePrompt
+
+    for wav in sorted(VOICES_DIR.glob("*.wav")):
+        name, cached = wav.stem, wav.with_suffix(".pt")
+        txt = wav.with_suffix(".txt")
+        ref_text = txt.read_text().strip() if txt.exists() else None
+        if cached.exists() and cached.stat().st_mtime >= max(wav.stat().st_mtime, txt.stat().st_mtime if txt.exists() else 0):
+            _prompts[f"clone:{name}"] = VoiceClonePrompt.load(str(cached))
+        else:
+            prompt = _model.create_voice_clone_prompt(ref_audio=str(wav), ref_text=ref_text)
+            prompt.save(str(cached))
+            _prompts[f"clone:{name}"] = prompt
+        print(f"voice clone:{name} ready (transcript: {'given' if ref_text else 'auto'})", flush=True)
+
+
+def _load() -> None:
+    global _model
+    from omnivoice import OmniVoice
+
+    print(f"Loading {MODEL} (revision={REVISION}, num_step={NUM_STEP})", flush=True)
+    kwargs = {"device_map": "cuda:0", "dtype": torch.float16}
+    if REVISION:
+        kwargs["revision"] = REVISION
+    model = OmniVoice.from_pretrained(MODEL, **kwargs)
+    with _lock:
+        _model = model
+        _load_clones()
+        _generate("Ready.", "auto", 1.0)  # warm up kernels
+    print(f"OmniVoice ready; voices: {sorted(_prompts) + sorted(DESIGNS) + ['auto']}", flush=True)
+
+
+def _generate(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
+    from omnivoice.models.omnivoice import OmniVoiceGenerationConfig
+
+    kwargs: dict = {"text": text, "speed": speed,
+                    "generation_config": OmniVoiceGenerationConfig(num_step=NUM_STEP)}
+    if voice in _prompts:
+        kwargs["voice_clone_prompt"] = _prompts[voice]
+    elif voice.startswith("design:"):
+        kwargs["instruct"] = voice.removeprefix("design:").strip()
+    t0 = time.perf_counter()
+    audio = _model.generate(**kwargs)[0]
+    return np.asarray(audio, dtype=np.float32).reshape(-1), (time.perf_counter() - t0) * 1000
+
+
+def _synthesize(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
+    with _lock:
+        return _generate(text, voice, speed)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=_load, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="voice-harness OmniVoice TTS", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    if _model is None:
+        return JSONResponse({"status": "loading"}, status_code=503)
+    return {"status": "ok", "num_step": NUM_STEP}
+
+
+@app.get("/voices")
+async def voices():
+    out = [{"id": k, "description": f"Cloned: {k.removeprefix('clone:')}", "kind": "clone"} for k in sorted(_prompts)]
+    out += [{"id": k, "description": d, "kind": "design"} for k, d in DESIGNS.items()]
+    out.append({"id": "auto", "description": "Auto voice (varies)", "kind": "auto"})
+    return {"voices": out}
+
+
+@app.post("/synthesize")
+async def synthesize(request: Request):
+    if _model is None:
+        return JSONResponse({"error": "model loading"}, status_code=503)
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    if not text:
+        return JSONResponse({"error": "empty text"}, status_code=400)
+    voice = str(body.get("voice_id") or "auto")
+    speed = float(body.get("speed", 1.0))
+    try:
+        audio, infer_ms = await run_in_threadpool(_synthesize, text, voice, speed)
+    except Exception as e:  # noqa: BLE001 - report any synthesis failure as a 500
+        return JSONResponse({"error": f"generation failed: {e}"}, status_code=500)
+    pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+    return Response(
+        content=pcm16.tobytes(),
+        media_type="application/octet-stream",
+        headers={"X-Sample-Rate": str(SAMPLE_RATE), "X-Channels": "1", "X-Sample-Width": "2",
+                 "X-Infer-Ms": f"{infer_ms:.1f}"},
+    )
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("LISTEN_PORT", "4226")))

@@ -33,9 +33,9 @@
            color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
   button:disabled { opacity: .5; cursor: default; }
-  #model-wrap { display: inline-flex; align-items: center; gap: 8px; }
-  #model-wrap[hidden] { display: none; }
-  #model-wrap .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .picker { display: inline-flex; align-items: center; gap: 8px; }
+  .picker[hidden] { display: none; }
+  .picker .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
   select { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
            color: var(--ink); max-width: min(46vw, 280px); }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-height: 0; }
@@ -65,7 +65,11 @@
     <span id="state">IDLE</span>
     <span id="status">press Start, then just talk</span>
     <span class="spacer"></span>
-    <label id="model-wrap" hidden>
+    <label id="voice-wrap" class="picker" hidden>
+      <span class="label">Voice</span>
+      <select id="voice" title="Text-to-speech voice"></select>
+    </label>
+    <label id="model-wrap" class="picker" hidden>
       <span class="label">Model</span>
       <select id="model" title="Agent model (from LiteLLM)"></select>
     </label>
