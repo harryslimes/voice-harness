@@ -1,6 +1,6 @@
 """OmniVoice TTS server, same API as services/tts (Kokoro).
 
-POST /synthesize  JSON {"text", "voice_id", "speed"=1.0}
+POST /synthesize  JSON {"text", "voice_id", "speed"=1.0, "num_step"=OMNIVOICE_STEPS}
                   -> raw PCM16 24 kHz mono (headers X-Sample-Rate, X-Infer-Ms)
 GET  /voices      -> {"voices": [{"id", "description", "kind"}]}
 GET  /health      -> 200 once loaded, 503 while loading
@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse, Response
 SAMPLE_RATE = 24000
 MODEL = os.getenv("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
 REVISION = os.getenv("OMNIVOICE_REVISION") or None
-NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "16"))
+NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "32"))
 VOICES_DIR = Path(os.getenv("OMNIVOICE_VOICES", "/voices"))
 DESIGNS = {
     "design:female, american accent": "Designed: female, American",
@@ -77,11 +77,11 @@ def _load() -> None:
     print(f"OmniVoice ready; voices: {sorted(_prompts) + sorted(DESIGNS) + ['auto']}", flush=True)
 
 
-def _generate(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
+def _generate(text: str, voice: str, speed: float, num_step: int | None = None) -> tuple[np.ndarray, float]:
     from omnivoice.models.omnivoice import OmniVoiceGenerationConfig
 
     kwargs: dict = {"text": text, "speed": speed,
-                    "generation_config": OmniVoiceGenerationConfig(num_step=NUM_STEP)}
+                    "generation_config": OmniVoiceGenerationConfig(num_step=num_step or NUM_STEP)}
     if voice in _prompts:
         kwargs["voice_clone_prompt"] = _prompts[voice]
     elif voice.startswith("design:"):
@@ -93,9 +93,9 @@ def _generate(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
     return np.asarray(audio, dtype=np.float32).reshape(-1), (time.perf_counter() - t0) * 1000
 
 
-def _synthesize(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
+def _synthesize(text: str, voice: str, speed: float, num_step: int | None) -> tuple[np.ndarray, float]:
     with _lock:
-        return _generate(text, voice, speed)
+        return _generate(text, voice, speed, num_step)
 
 
 @asynccontextmanager
@@ -132,8 +132,10 @@ async def synthesize(request: Request):
         return JSONResponse({"error": "empty text"}, status_code=400)
     voice = str(body.get("voice_id") or "auto")
     speed = float(body.get("speed", 1.0))
+    num_step = body.get("num_step")
+    num_step = max(4, min(64, int(num_step))) if num_step else None
     try:
-        audio, infer_ms = await run_in_threadpool(_synthesize, text, voice, speed)
+        audio, infer_ms = await run_in_threadpool(_synthesize, text, voice, speed, num_step)
     except KeyError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:  # noqa: BLE001 - report any synthesis failure as a 500

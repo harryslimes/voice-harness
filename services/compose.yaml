@@ -47,7 +47,7 @@ services:
     environment:
       LISTEN_PORT: "4226"
       OMNIVOICE_REVISION: ${OMNIVOICE_REVISION:-3fc979d1cd72492cd679c5ac2611e0d7ac047ba1}
-      OMNIVOICE_STEPS: ${OMNIVOICE_STEPS:-16}
+      OMNIVOICE_STEPS: ${OMNIVOICE_STEPS:-32}
     ports:
       - "${VH_BIND_IP:-127.0.0.1}:${OMNIVOICE_PORT:-4226}:4226"
     volumes:
