@@ -36,11 +36,13 @@ from typing import Any
 from pipecat.frames.frames import Frame
 from pipecat.pipeline.task import PipelineParams
 from pipecat.pipeline.worker import PipelineWorker
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.workers.runner import WorkerRunner
 
 from voice_harness.bridges.fake import FakeAgent
+from voice_harness.core.frames import VoiceSwitchFrame
 from voice_harness.core.pipeline import Components, VoiceConfig, build_pipeline
 from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS
 from voice_harness.core.state import State, TurnStateTracker
@@ -65,9 +67,18 @@ class SilentTTS(TTSService):
         )
         self._spc = seconds_per_char
         self.spoken: list[str] = []
+        self.voice = "none"
+        self.spoken_as: list[tuple[str, str]] = []  # (voice, text)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, VoiceSwitchFrame):  # as HttpTTSService does
+            self.voice = frame.voice
+            return
+        await super().process_frame(frame, direction)
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         self.spoken.append(text)
+        self.spoken_as.append((self.voice, text))
         pcm = b"\x00\x00" * int(24000 * self._spc * len(text))
 
         async def body():

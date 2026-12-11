@@ -168,3 +168,34 @@ def test_parse_voice():
     assert parse_voice("omnivoice", b, "kokoro|af_heart") == ("omnivoice", "auto")
     assert parse_voice("nope|x", b, "kokoro|af_heart") == ("kokoro", "af_heart")
     assert parse_voice(None, b, "kokoro|bf_emma") == ("kokoro", "bf_emma")
+
+
+class SwitchingAgent(FakeAgent):
+    """Speaks a sentence, switches voice mid-reply, speaks another."""
+
+    async def replies(self, turn_id):
+        from voice_harness.bridges.base import VoiceSwitch
+
+        yield "This is the first voice. "
+        yield VoiceSwitch("b|two")
+        yield "And this is the second. "
+        yield "Still the second."
+
+
+async def test_voice_switch_mid_reply():
+    async def script(s):
+        await s.say(1.0)
+        await s.until(lambda: s.tracker.state is S.IDLE and len(s.tts.spoken) >= 3)
+        await s.pause(0.3)
+
+    s = await run_session(script, agent=SwitchingAgent(reply=lambda t: ""))
+    assert s.tts.spoken_as == [
+        ("none", "This is the first voice."),
+        ("b|two", "And this is the second."),
+        ("b|two", "Still the second."),
+    ]
+    # One reply: a single SPEAKING -> IDLE at the very end, no early reply_done.
+    assert s.trace.transitions()[-2:] == [("GENERATING", "SPEAKING", "bot_started"),
+                                          ("SPEAKING", "IDLE", "reply_done")]
+    assert [e["voice"] for e in s.trace.of("agent_voice_switch")] == ["b|two"]
+    assert not s.trace.of("state_ignored")

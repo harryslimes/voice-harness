@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from voice_harness.core.frames import SegmentEndFrame, SegmentStartFrame
 from voice_harness.core.state import CONTINUATION_STATES, State, TurnStateTracker
 
 
@@ -43,7 +44,9 @@ class PlaybackObserver(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         t = self._tracker
-        if isinstance(frame, LLMFullResponseStartFrame):
+        if isinstance(frame, (SegmentStartFrame, SegmentEndFrame)):
+            pass  # a voice switch inside one reply: the reply carries on
+        elif isinstance(frame, LLMFullResponseStartFrame):
             self._reset_reply()
             self._reply_turn = t.turn
         elif isinstance(frame, TTSAudioRawFrame):

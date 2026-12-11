@@ -15,12 +15,15 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from voice_harness.bridges.base import AgentBridge, InterruptAware
+from voice_harness.bridges.base import AgentBridge, InterruptAware, VoiceSwitch
 from voice_harness.core.frames import (
     BargeInFrame,
     ContinuationFrame,
     InterruptionResolvedFrame,
+    SegmentEndFrame,
+    SegmentStartFrame,
     UserTurnFrame,
+    VoiceSwitchFrame,
 )
 from voice_harness.core.state import TurnStateTracker
 
@@ -55,7 +58,12 @@ class AgentBridgeProcessor(FrameProcessor):
 
     def _handle_client_message(self, msg: object) -> None:
         """Client control messages. ``set_model`` switches the agent's model for
-        the next turn; the conversation history carries over."""
+        the next turn; the conversation history carries over. ``set_voice`` is
+        handled by the TTS service; agents that track their voice are told too."""
+        if isinstance(msg, dict) and msg.get("type") == "set_voice" and msg.get("voice"):
+            if hasattr(self._bridge, "current_voice"):
+                self._bridge.current_voice = str(msg["voice"])[:200]
+            return
         if not isinstance(msg, dict) or msg.get("type") != "set_model":
             return
         model = str(msg.get("model") or "").strip()[:200]
@@ -82,6 +90,9 @@ class AgentBridgeProcessor(FrameProcessor):
         try:
             await self.push_frame(LLMFullResponseStartFrame())
             async for delta in self._bridge.replies(turn_id):
+                if isinstance(delta, VoiceSwitch):
+                    await self._switch_voice(turn_id, delta.voice)
+                    continue
                 parts.append(delta)
                 if turn_id in self._muted:
                     continue
@@ -104,6 +115,17 @@ class AgentBridgeProcessor(FrameProcessor):
         self._trace.emit("reply_end", turn=turn_id, text="".join(parts), muted=muted or None)
         if not muted:
             await self.push_frame(LLMFullResponseEndFrame())
+
+    async def _switch_voice(self, turn_id: int, voice: str) -> None:
+        """Speak the reply so far in the old voice, then carry on in ``voice``. A muted
+        (barged-in) reply still switches, so the agent's idea of the voice stays true."""
+        self._trace.emit("agent_voice_switch", turn=turn_id, voice=voice)
+        if turn_id in self._muted:
+            await self.push_frame(VoiceSwitchFrame(voice=voice))
+            return
+        await self.push_frame(SegmentEndFrame())
+        await self.push_frame(VoiceSwitchFrame(voice=voice))
+        await self.push_frame(SegmentStartFrame())
 
     async def _cancel(self, turn_id: int, *, reason: str) -> None:
         task = self._pumps.pop(turn_id, None)

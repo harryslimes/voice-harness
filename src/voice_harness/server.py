@@ -51,7 +51,17 @@ CLIENT_EVENTS = {
 MODELS_TTL_S = 60.0
 
 
-def make_agent(kind: str, model: str | None = None) -> AgentBridge:
+AGENT_KINDS = ("openai", "audition", "fake")
+
+
+def make_agent(kind: str, model: str | None = None, cfg: VoiceConfig | None = None) -> AgentBridge:
+    if kind == "audition":
+        from voice_harness.bridges.audition import AuditionAgent
+        from voice_harness.core.tts import list_voices
+
+        backends = (cfg or VoiceConfig()).tts_backends
+        return AuditionAgent(model=model or None, voices=lambda: list_voices(backends),
+                             current_voice=(cfg or VoiceConfig()).tts_default)
     if kind == "openai":
         from voice_harness.bridges.openai_compat import OpenAICompatAgent
 
@@ -142,7 +152,26 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
             f"{''.join(recordings)}</tbody></table></div></details>"
             if recordings else ""
         )
-        sections = live + "".join(
+        from voice_harness.bridges.audition import model_name
+        from voice_harness.bridges.feedback import FeedbackStore
+
+        summ = sorted(FeedbackStore().summary().values(),
+                      key=lambda v: (-(v.elo or 0), -(v.mean or 0), v.voice))
+        fb_rows = "".join(
+            f"<tr><th>{html.escape(v.voice.split('|', 1)[-1])}<small>{html.escape(model_name(v.voice))}</small></th>"
+            f"<td>{f'{v.mean:.1f} / 5 ({v.ratings})' if v.ratings else ''}</td>"
+            f"<td>{f'{v.ab_wins}–{v.ab_losses}' if v.ab_wins or v.ab_losses else ''}</td>"
+            f"<td>{v.elo if v.elo is not None else ''}</td>"
+            f"<td>{html.escape('; '.join(v.notes))}</td></tr>"
+            for v in summ
+        )
+        feedback = (
+            "<details open><summary>Voice audition feedback <span>from Voice audition mode on the "
+            "Live page, best first</span></summary><div class=wrap><table><thead><tr><th>Voice</th>"
+            "<th>Rating</th><th>A/B won–lost</th><th>Elo</th><th>Latest notes</th></tr></thead>"
+            f"<tbody>{fb_rows}</tbody></table></div></details>" if fb_rows else ""
+        )
+        sections = feedback + live + "".join(
             f"<details open><summary>{html.escape(model)} <span>{len(rows)}</span></summary>"
             f'<div class=wrap><table><thead><tr><th></th>{head}</tr></thead>'
             f"<tbody>{''.join(rows)}</tbody></table></div></details>"
@@ -202,7 +231,10 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         await websocket.accept()
         model = (websocket.query_params.get("model") or "").strip()[:200] or None
         voice = (websocket.query_params.get("voice") or "").strip()[:200] or None
-        await run_session(websocket, agent_kind, cfg, model=model, voice=voice)
+        kind = (websocket.query_params.get("agent") or "").strip()
+        # The page may pick the audition mode; any other agent is the server's choice.
+        kind = kind if kind == "audition" and agent_kind != "fake" else agent_kind
+        await run_session(websocket, kind, cfg, model=model, voice=voice)
 
     return app
 
@@ -230,7 +262,7 @@ async def run_session(
     serializer = HarnessSerializer(
         record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
     )
-    agent = make_agent(agent_kind, model)
+    agent = make_agent(agent_kind, model, cfg)
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
@@ -251,6 +283,8 @@ async def run_session(
         components=(components := default_components(cfg, voice=voice, trace=trace)),
         turn_params=cfg.turn,
     )
+    if hasattr(agent, "current_voice"):
+        agent.current_voice = components.tts.voice_spec
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
@@ -289,7 +323,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="voice-harness")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="serve the browser client")
-    s.add_argument("--agent", choices=["openai", "fake"], default="openai")
+    s.add_argument("--agent", choices=list(AGENT_KINDS), default="openai")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8770)
     s.add_argument("--ssl-certfile")

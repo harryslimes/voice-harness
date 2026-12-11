@@ -20,6 +20,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 
+from voice_harness.core.frames import VoiceSwitchFrame
 from voice_harness.core.stream_buffer import PlaybackClock, RateModel
 from voice_harness.debug.trace import Trace
 
@@ -86,6 +87,10 @@ class HttpTTSService(TTSService):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         if isinstance(frame, InterruptionFrame):
             self._clock.reset()
+        if isinstance(frame, VoiceSwitchFrame):
+            # Arrives after the previous segment's end, which spoke its text in order.
+            self.set_voice(frame.voice)
+            return
         if isinstance(frame, InputTransportMessageFrame):
             msg = frame.message
             if isinstance(msg, dict) and msg.get("type") == "set_voice" and msg.get("voice"):

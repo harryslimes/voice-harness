@@ -71,7 +71,11 @@ function onTrace(e) {
   }
   if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
   if (e.ev === "agent_model") addBubble("note", `model → ${e.model}`, "note");
-  if (e.ev === "tts_voice") addBubble("note", `voice → ${e.voice}`, "note");
+  if (e.ev === "tts_voice") {
+    addBubble("note", `voice → ${voiceLabel(e.voice)}`, "note");
+    const sel = $("voice");
+    if ([...sel.options].some((o) => o.value === e.voice)) sel.value = e.voice;
+  }
 }
 
 // -- playback: straight to the Web Audio destination at the device's native
@@ -143,6 +147,7 @@ async function start() {
   const params = new URLSearchParams();
   if ($("model").value) params.set("model", $("model").value);
   if ($("voice").value) params.set("voice", $("voice").value);
+  if ($("mode").value) params.set("agent", $("mode").value);
   const q = params.toString() ? `?${params}` : "";
   ws = new WebSocket(`${proto}://${location.host}/ws${q}`);
   ws.binaryType = "arraybuffer";
@@ -273,5 +278,21 @@ const HEADPHONES_KEY = "vh.headphones";
   box.addEventListener("change", () => {
     try { localStorage.setItem(HEADPHONES_KEY, box.checked ? "1" : "0"); } catch {}
     if (micStream) setStatus("Headphones setting applies from the next Start", "");
+  });
+})();
+
+function voiceLabel(id) {
+  const o = [...$("voice").options].find((x) => x.value === id);
+  return o ? `${o.parentElement?.label ? o.parentElement.label + " · " : ""}${o.textContent}` : id;
+}
+
+// -- mode -----------------------------------------------------------------
+const MODE_KEY = "vh.mode";
+(() => {
+  const sel = $("mode");
+  try { sel.value = localStorage.getItem(MODE_KEY) || ""; } catch {}
+  sel.addEventListener("change", () => {
+    try { localStorage.setItem(MODE_KEY, sel.value); } catch {}
+    if (micStream) setStatus("Mode applies from the next Start", "");
   });
 })();

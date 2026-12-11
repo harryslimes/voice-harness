@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from pipecat.frames.frames import DataFrame, SystemFrame
+from pipecat.frames.frames import (
+    ControlFrame,
+    DataFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    SystemFrame,
+)
 
 
 @dataclass
@@ -41,3 +47,23 @@ class InterruptionResolvedFrame(SystemFrame):
 
     turn_id: int = 0
     confirmed: bool = False
+
+
+@dataclass
+class VoiceSwitchFrame(ControlFrame):
+    """Change the TTS voice at this point in the reply. Ordered with the reply text and
+    not dropped by interruptions, so the agent's idea of the current voice stays true."""
+
+    voice: str = ""
+    interruptible: bool = field(default=False, init=False)
+
+
+@dataclass
+class SegmentEndFrame(LLMFullResponseEndFrame):
+    """Ends one voice's part of a reply, so the TTS service speaks the text so far before
+    a voice switch. Playback treats the reply as continuing."""
+
+
+@dataclass
+class SegmentStartFrame(LLMFullResponseStartFrame):
+    """Starts the next voice's part of a reply (see SegmentEndFrame)."""

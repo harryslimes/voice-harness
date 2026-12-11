@@ -3,7 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+
+
+@dataclass(frozen=True)
+class VoiceSwitch:
+    """Yielded by ``replies`` between text chunks: speak what follows in ``voice``
+    (``"backend|voice_id"``)."""
+
+    voice: str
 
 
 @runtime_checkable
@@ -20,8 +29,9 @@ class AgentBridge(Protocol):
         """Start the agent working on a user turn."""
         ...
 
-    def replies(self, turn_id: int) -> AsyncIterator[str]:
-        """Stream the reply text for ``turn_id``; ends when the reply is complete."""
+    def replies(self, turn_id: int) -> AsyncIterator[str | VoiceSwitch]:
+        """Stream the reply text for ``turn_id``; ends when the reply is complete.
+        Agents that choose their voice may also yield ``VoiceSwitch`` items."""
         ...
 
     async def cancel(self, turn_id: int) -> None:

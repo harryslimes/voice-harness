@@ -57,6 +57,23 @@ The agent behind `--agent openai` is any OpenAI-compatible chat endpoint
 cancelled (continued) turns left out of history, and interrupted replies
 recorded as only what was heard.
 
+The page's controls:
+
+- **Mode**: *Chat* talks to the model above. *Voice audition*
+  (`bridges/audition.py`) is an agent that tries TTS voices on you: it switches
+  voice mid-reply, says which voice and model it is, chats for a few sentences
+  and asks what you think. Your verdicts are stored per voice in
+  `state/voice_feedback.json` (gitignored; kept across sessions), so it steers
+  away from voices and models you dislike. Ask for an A/B round, or it offers
+  one once you like a few voices; the results feed an Elo ranking. The
+  samples page shows the table.
+- **Headphones**: opens the mic without echo cancellation. On phones this keeps
+  the audio out of voice-call mode, which otherwise squeezes playback down to
+  call quality; use headphones so the bot can't hear itself.
+- Each session's outbound audio is saved next to its trace
+  (`traces/session-<time>.wav`, `VH_RECORD_AUDIO=0` to stop) and listed on the
+  samples page, to tell server-side problems from playback ones.
+
 ## How it works
 
 ```

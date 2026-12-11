@@ -70,6 +70,10 @@
     <span id="state">IDLE</span>
     <span id="status">press Start, then just talk</span>
     <span class="spacer"></span>
+    <label class="picker" title="Chat: talk to the model. Voice audition: the agent tries voices on you, records what you think of each, and runs A/B rounds.">
+      <span class="label">Mode</span>
+      <select id="mode"><option value="">Chat</option><option value="audition">Voice audition</option></select>
+    </label>
     <label id="voice-wrap" class="picker" hidden>
       <span class="label">Voice</span>
       <select id="voice" title="Text-to-speech voice"></select>
