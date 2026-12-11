@@ -89,8 +89,39 @@ async def test_list_chat_models_filters_non_chat():
            "Qwen4-35B-A3B", "gx10/gpt-4o-mini-transcribe", "gx10/gpt-5.4-mini", "rtx5090/embed"]
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/model/info":  # not a LiteLLM proxy: no route info
+            return httpx.Response(404)
         assert request.url.path == "/v1/models"
         return httpx.Response(200, json={"data": [{"id": i} for i in ids]})
 
     got = await list_chat_models("http://x/v1", "k", transport=httpx.MockTransport(handler))
     assert got == ["deepseek-v4-flash", "gx10/gpt-5.4-mini", "Qwen4-35B-A3B"]
+
+
+async def test_list_chat_models_drops_dead_litellm_routes():
+    from voice_harness.bridges.openai_compat import list_chat_models
+
+    info = [
+        {"model_name": "deepseek-v4-flash", "litellm_params": {"model": "deepseek/deepseek-v4-flash"}},
+        {"model_name": "gx10/gpt-4o", "litellm_params": {"model": "openai/gpt-4o", "api_base": "http://dead:8000/v1"}},
+        {"model_name": "Qwen4-35B-A3B", "litellm_params": {"model": "openai/Qwen4-35B-A3B", "api_base": "http://up:8092/v1"}},
+        {"model_name": "old-qwen", "litellm_params": {"model": "openai/gone", "api_base": "http://up:8092/v1"}},
+        {"model_name": "keyed", "litellm_params": {"model": "openai/x", "api_base": "http://auth:1/v1"}},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "http://proxy/v1/models":
+            return httpx.Response(200, json={"data": [{"id": d["model_name"]} for d in info]})
+        if url == "http://proxy/model/info":
+            return httpx.Response(200, json={"data": info})
+        if url.startswith("http://dead"):
+            return httpx.Response(404)
+        if url.startswith("http://up"):
+            return httpx.Response(200, json={"data": [{"id": "Qwen4-35B-A3B"}]})
+        if url.startswith("http://auth"):
+            return httpx.Response(401)
+        raise AssertionError(url)
+
+    got = await list_chat_models("http://proxy/v1", "k", transport=httpx.MockTransport(handler))
+    assert got == ["deepseek-v4-flash", "keyed", "Qwen4-35B-A3B"]

@@ -151,8 +151,16 @@ async def list_chat_models(
     base_url: str | None = None,
     api_key: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    check_backends: bool = True,
 ) -> list[str]:
-    """Chat-capable model ids from the endpoint's /models, sorted."""
+    """Chat-capable model ids the endpoint can actually serve, sorted.
+
+    Starts from ``/models``. On a LiteLLM proxy, ``/model/info`` (admin key)
+    also says where each model is routed; each distinct backend is asked once
+    for its own ``/models``, and models whose backend is unreachable or does not
+    list them are dropped. Hosted providers (no api_base) and backends that
+    want their own credentials are kept, since they can't be checked this way.
+    """
     base = (base_url or os.environ.get("VH_AGENT_BASE_URL", "")).rstrip("/")
     key = api_key if api_key is not None else os.environ.get("VH_AGENT_API_KEY", "")
     headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -160,7 +168,52 @@ async def list_chat_models(
         r = await c.get(f"{base}/models")
         r.raise_for_status()
         ids = [m["id"] for m in r.json().get("data", []) if isinstance(m, dict) and "id" in m]
-    return sorted({i for i in ids if not _NON_CHAT.search(i)}, key=str.lower)
+        chat = {i for i in ids if not _NON_CHAT.search(i)}
+        if check_backends:
+            chat = await _drop_dead_routes(c, base, chat)
+    return sorted(chat, key=str.lower)
+
+
+async def _drop_dead_routes(c: httpx.AsyncClient, base: str, models: set[str]) -> set[str]:
+    root = base.removesuffix("/v1")
+    try:
+        r = await c.get(f"{root}/model/info")
+        r.raise_for_status()
+        info = r.json().get("data", [])
+    except (httpx.HTTPError, ValueError):
+        return models  # not LiteLLM, or no admin access: can't tell, keep all
+    routes: dict[str, tuple[str | None, str]] = {}
+    for d in info:
+        params = d.get("litellm_params") or {}
+        name = d.get("model_name")
+        if name in models:
+            target = str(params.get("model") or "")
+            routes[name] = (params.get("api_base"), target.split("/", 1)[1] if "/" in target else target)
+
+    async def served(api_base: str) -> set[str] | None:
+        """Model ids a backend lists; None = can't tell (keep); empty = dead."""
+        try:
+            r = await c.get(f"{api_base.rstrip('/')}/models", headers={"Authorization": ""}, timeout=4)
+        except httpx.HTTPError:
+            return set()
+        if r.status_code in (401, 403):
+            return None
+        if r.status_code != 200:
+            return set()
+        try:
+            return {m["id"] for m in r.json().get("data", []) if isinstance(m, dict)}
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    bases = sorted({b for b, _ in routes.values() if b})
+    listed = dict(zip(bases, await asyncio.gather(*(served(b) for b in bases)), strict=True))
+    keep = set()
+    for m in models:
+        api_base, target = routes.get(m, (None, ""))
+        have = listed.get(api_base) if api_base else None
+        if have is None or target in have:
+            keep.add(m)
+    return keep
 
 
 def _delta_text(data: str) -> str:
