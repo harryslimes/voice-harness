@@ -1,0 +1,87 @@
+{
+  "about": "A pause mid-sentence must not end the turn: one turn, one send. (The fragment ends in a filler: Kokoro reads a bare fragment like '...logs for' with final intonation, which SmartTurn rightly calls complete.)",
+  "wav": "mid_sentence_pause.wav",
+  "generated_by": "scripts/make_fixtures.py (Kokoro af_heart)",
+  "parts": [
+    [
+      "pause",
+      0.5
+    ],
+    [
+      "say",
+      "I'd like to check the build logs for, um,"
+    ],
+    [
+      "pause",
+      0.7
+    ],
+    [
+      "say",
+      "the payment service, please."
+    ],
+    [
+      "pause",
+      0.5
+    ]
+  ],
+  "agent": {
+    "replies": [
+      "Sure, checking the payment service logs now."
+    ]
+  },
+  "expect": {
+    "transitions": [
+      [
+        "IDLE",
+        "LISTENING",
+        "vad_start"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "LISTENING",
+        "vad_start"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "PROCESSING_AGENT",
+        "user_turn"
+      ],
+      [
+        "PROCESSING_AGENT",
+        "GENERATING",
+        "first_text"
+      ],
+      [
+        "GENERATING",
+        "SPEAKING",
+        "bot_started"
+      ],
+      [
+        "SPEAKING",
+        "IDLE",
+        "reply_done"
+      ]
+    ],
+    "sends": [
+      [
+        1,
+        "i'd like to check the build logs for um the payment service please"
+      ]
+    ],
+    "events": {
+      "bridge_send": 1,
+      "continuation": 0,
+      "barge_in": 0
+    }
+  }
+}

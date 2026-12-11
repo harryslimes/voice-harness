@@ -1,0 +1,114 @@
+{
+  "about": "User speaks over the reply: speech stops, interruption is confirmed by the new turn's transcript, a new turn is sent.",
+  "wav": "barge_in.wav",
+  "generated_by": "scripts/make_fixtures.py (Kokoro af_heart)",
+  "parts": [
+    [
+      "pause",
+      0.5
+    ],
+    [
+      "say",
+      "Tell me a long story about a lighthouse."
+    ],
+    [
+      "pause",
+      4.0
+    ],
+    [
+      "say",
+      "Stop, that's enough for now."
+    ],
+    [
+      "pause",
+      0.5
+    ]
+  ],
+  "agent": {
+    "replies": [
+      "Once upon a time there was a lighthouse keeper who lived alone on a small rocky island. Every evening she climbed the long spiral stairs to light the great lamp. Ships passed by in the night, and their captains always knew they were safe. One winter a terrible storm rolled in from the north, and the waves grew taller than the tower. The keeper stayed awake all night, polishing the glass and keeping the flame alive. In the morning a small fishing boat drifted into the harbour, and the crew waved up at her.",
+      "Okay, stopping there."
+    ]
+  },
+  "expect": {
+    "transitions": [
+      [
+        "IDLE",
+        "LISTENING",
+        "vad_start"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "PROCESSING_AGENT",
+        "user_turn"
+      ],
+      [
+        "PROCESSING_AGENT",
+        "GENERATING",
+        "first_text"
+      ],
+      [
+        "GENERATING",
+        "SPEAKING",
+        "bot_started"
+      ],
+      [
+        "SPEAKING",
+        "INTERRUPTED",
+        "barge_in"
+      ],
+      [
+        "INTERRUPTED",
+        "LISTENING",
+        "user_speaking"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "PROCESSING_AGENT",
+        "user_turn"
+      ],
+      [
+        "PROCESSING_AGENT",
+        "GENERATING",
+        "first_text"
+      ],
+      [
+        "GENERATING",
+        "SPEAKING",
+        "bot_started"
+      ],
+      [
+        "SPEAKING",
+        "IDLE",
+        "reply_done"
+      ]
+    ],
+    "sends": [
+      [
+        1,
+        "tell me a long story about a lighthouse"
+      ],
+      [
+        2,
+        "stop that's enough for now"
+      ]
+    ],
+    "events": {
+      "barge_in": 1,
+      "continuation": 0,
+      "interruption_confirmed": 1,
+      "interruption_discarded": 0,
+      "bridge_interrupted": 1
+    }
+  }
+}

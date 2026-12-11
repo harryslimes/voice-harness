@@ -1,0 +1,48 @@
+{
+  "about": "A turn whose transcript is empty or filler returns to IDLE (Muse bug 1).",
+  "wav": "empty_turn.wav",
+  "generated_by": "scripts/make_fixtures.py (Kokoro af_heart)",
+  "parts": [
+    [
+      "pause",
+      0.5
+    ],
+    [
+      "say",
+      "Umm."
+    ],
+    [
+      "pause",
+      0.5
+    ]
+  ],
+  "agent": {
+    "replies": [
+      "(should not be called)"
+    ]
+  },
+  "expect": {
+    "transitions": [
+      [
+        "IDLE",
+        "LISTENING",
+        "vad_start"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "IDLE",
+        "empty_turn"
+      ]
+    ],
+    "sends": [],
+    "events": {
+      "bridge_send": 0,
+      "stt_final": 1
+    }
+  }
+}

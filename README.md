@@ -67,13 +67,37 @@ event fields: `state` (`from`/`to`/`trigger` + timings), `vad_start`,
 jq -c 'select(.ev=="state") | [.turn,.from,.to,.trigger]' trace.jsonl
 ```
 
+### Replay
+
+Fixtures in `tests/fixtures/replay/` are a WAV (16 kHz mono) plus a JSON spec:
+the scripted agent replies and the expected `(from, to, trigger)` sequence,
+agent sends and event counts. They are fed at real-time pace through the real
+Silero VAD, SmartTurn and Parakeet, with a scripted agent, a silent
+deterministic TTS and a null audio output.
+
+```sh
+uv run python -m voice_harness.debug.replay tests/fixtures/replay/*.json   # PASS/FAIL + traces/replay/*.jsonl
+uv run python -m voice_harness.debug.replay FIXTURE.json --print-expect    # print observed run as an expect block
+uv run python scripts/make_fixtures.py                                     # regenerate WAVs with Kokoro
+```
+
+Fixtures: `mid_sentence_pause`, `continuation`, `barge_in`, `empty_turn`. Any
+recording works too: drop in a WAV and a spec.
+
+### Live view
+
+```sh
+uv run python -m voice_harness.debug.live traces/replay/barge_in.jsonl   # c = copy trace (OSC 52), q = quit
+```
+
 ## Development
 
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync
-uv run pytest
+uv run pytest            # replay tests need ./scripts/services.sh up; skipped otherwise
+uv run pytest -m 'not replay'
 uv run ruff check .
 ```
 

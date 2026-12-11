@@ -1,0 +1,98 @@
+{
+  "about": "Speech resumes after the turn was sent but before reply audio: cancel, re-transcribe the whole turn, re-send.",
+  "wav": "continuation.wav",
+  "generated_by": "scripts/make_fixtures.py (Kokoro af_heart)",
+  "parts": [
+    [
+      "pause",
+      0.5
+    ],
+    [
+      "say",
+      "What's the weather like today?"
+    ],
+    [
+      "pause",
+      1.5
+    ],
+    [
+      "say",
+      "And what about tomorrow?"
+    ],
+    [
+      "pause",
+      0.5
+    ]
+  ],
+  "agent": {
+    "first_delay": 3.0,
+    "replies": [
+      "(cancelled)",
+      "Sunny today, rain tomorrow."
+    ]
+  },
+  "expect": {
+    "transitions": [
+      [
+        "IDLE",
+        "LISTENING",
+        "vad_start"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "PROCESSING_AGENT",
+        "user_turn"
+      ],
+      [
+        "PROCESSING_AGENT",
+        "LISTENING",
+        "continuation"
+      ],
+      [
+        "LISTENING",
+        "PROCESSING_STT",
+        "vad_stop"
+      ],
+      [
+        "PROCESSING_STT",
+        "PROCESSING_AGENT",
+        "user_turn"
+      ],
+      [
+        "PROCESSING_AGENT",
+        "GENERATING",
+        "first_text"
+      ],
+      [
+        "GENERATING",
+        "SPEAKING",
+        "bot_started"
+      ],
+      [
+        "SPEAKING",
+        "IDLE",
+        "reply_done"
+      ]
+    ],
+    "sends": [
+      [
+        1,
+        "what's the weather like today"
+      ],
+      [
+        1,
+        "what's the weather like today and what about tomorrow"
+      ]
+    ],
+    "events": {
+      "continuation": 1,
+      "barge_in": 0,
+      "bridge_cancel": 1
+    }
+  }
+}

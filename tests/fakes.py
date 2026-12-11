@@ -8,27 +8,20 @@ whole-turn transcript shows exactly which segments it covered.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import numpy as np
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, BaseTurnParams, EndOfTurnState
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADParams
-from pipecat.frames.frames import Frame
-from pipecat.pipeline.task import PipelineParams
-from pipecat.pipeline.worker import PipelineWorker
-from pipecat.services.settings import TTSSettings
-from pipecat.services.tts_service import TTSService
-from pipecat.workers.runner import WorkerRunner
 
 from voice_harness.bridges.fake import FakeAgent
-from voice_harness.core.pipeline import Components, build_pipeline
-from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS
-from voice_harness.core.state import State, TurnStateTracker
+from voice_harness.core.pipeline import Components
 from voice_harness.core.stt import STTResult, classify
-from voice_harness.core.turn import TurnParams
+from voice_harness.debug.replay import Session as _Session
+from voice_harness.debug.replay import SilentTTS
+from voice_harness.debug.replay import run_session as _run_session
 from voice_harness.debug.trace import Trace
-from voice_harness.debug.virtual import AudioFeedInput, NullAudioOutput
 
 RATE = 16000
 WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
@@ -133,62 +126,22 @@ class BurstSTT:
         pass
 
 
-class SilentTTS(TTSService):
-    """Silent audio, 40 ms per character; records what it was asked to say."""
+class Session(_Session):
+    """Session plus tone helpers and quick access to the fake STT/TTS."""
 
-    def __init__(self, **kwargs):
-        super().__init__(
-            push_start_frame=True,
-            push_stop_frames=True,
-            settings=TTSSettings(model="silent", voice="none", language=None),
-            skip_text_types=SKIP_TEXT_TYPES,
-            text_transforms=TTS_TEXT_TRANSFORMS,
-            **kwargs,
-        )
-        self.spoken: list[str] = []
+    @property
+    def stt(self) -> BurstSTT:
+        return self.components.stt
 
-    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
-        self.spoken.append(text)
-        pcm = b"\x00\x00" * int(24000 * 0.04 * len(text))
-
-        async def body():
-            yield pcm
-
-        async for frame in self._stream_audio_frames_from_iterator(
-            body(), in_sample_rate=24000, context_id=context_id
-        ):
-            yield frame
-
-
-@dataclass
-class Session:
-    trace: Trace
-    tracker: TurnStateTracker
-    agent: FakeAgent
-    stt: BurstSTT
-    tts: SilentTTS
-    feed: AudioFeedInput
+    @property
+    def tts(self) -> SilentTTS:
+        return self.components.tts
 
     async def say(self, seconds: float) -> None:
         await self.feed.feed(tone(seconds))
 
     async def noise(self, seconds: float = 0.3) -> None:
         await self.feed.feed(tone(seconds))
-
-    async def pause(self, seconds: float) -> None:
-        await self.feed.silence(seconds)
-
-    async def until(self, pred: Callable[[], bool], timeout: float = 10.0) -> None:
-        """Keep feeding silence until ``pred()`` holds."""
-        loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
-        while not pred():
-            if loop.time() > end:
-                raise AssertionError(f"timed out; state={self.tracker.state} trace tail={self.trace.events[-5:]}")
-            await self.feed.silence(0.04)
-
-    async def until_state(self, state: State, timeout: float = 10.0) -> None:
-        await self.until(lambda: self.tracker.state is state, timeout)
 
 
 async def run_session(
@@ -199,38 +152,13 @@ async def run_session(
     smart_turn: ScriptedSmartTurn | None = None,
     trace_path=None,
 ) -> Session:
-    trace = Trace(trace_path)
-    tracker = TurnStateTracker(trace)
-    agent = agent or FakeAgent()
-    stt = stt or BurstSTT()
-    tts = SilentTTS()
-    feed = AudioFeedInput()
-    out = NullAudioOutput()
-    pipeline = build_pipeline(
-        transport_in=feed,
-        transport_out=out,
-        bridge=agent,
-        tracker=tracker,
-        components=Components(stt=stt, tts=tts, vad=EnergyVAD(), turn_analyzer=smart_turn or ScriptedSmartTurn()),
-        turn_params=TurnParams(),
+    components = Components(
+        stt=stt or BurstSTT(),
+        tts=SilentTTS(),
+        vad=EnergyVAD(),
+        turn_analyzer=smart_turn or ScriptedSmartTurn(),
     )
-    worker = PipelineWorker(
-        pipeline,
-        params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
-        enable_rtvi=False,
-        cancel_on_idle_timeout=False,
-        idle_timeout_secs=None,
+
+    return await _run_session(
+        script, components=components, agent=agent, trace=Trace(trace_path), session_cls=Session
     )
-    session = Session(trace, tracker, agent, stt, tts, feed)
-
-    async def drive():
-        try:
-            await script(session)
-        finally:
-            await worker.cancel()
-
-    runner = WorkerRunner(handle_sigint=False)
-    await runner.add_workers(worker)
-    await asyncio.gather(runner.run(), drive())
-    trace.close()
-    return session
