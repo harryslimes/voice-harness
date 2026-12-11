@@ -5,12 +5,8 @@ Configuration (env or constructor):
   VH_AGENT_MODEL     model name as the endpoint knows it
   VH_AGENT_API_KEY   bearer token (optional for endpoints without auth)
 
-History rules, so the model's memory matches what actually happened:
-  - a turn enters history only when its reply finishes (or is interrupted);
-  - a cancelled turn (continuation) leaves no trace — its text is re-sent
-    merged with what the user said next;
-  - an interrupted reply is recorded as only the part the user heard,
-    marked as cut off, and the rest of its stream is not read.
+History follows bridges/history.py (cancelled turns leave no trace, interrupted
+replies are recorded as heard); the rest of an interrupted stream is not read.
 """
 
 from __future__ import annotations
@@ -20,9 +16,10 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 
 import httpx
+
+from voice_harness.bridges.history import ConversationHistory
 
 VOICE_SYSTEM_PROMPT = (
     "You are talking with the user by voice. Your replies are read aloud, so "
@@ -32,15 +29,6 @@ VOICE_SYSTEM_PROMPT = (
     "in words what it does. The user's words come from speech recognition and "
     "may contain small transcription errors."
 )
-
-
-@dataclass
-class _Turn:
-    turn_id: int
-    user: str
-    reply: str = ""
-    done: bool = False
-    heard: str | None = None  # set when the user cut the reply off
 
 
 class OpenAICompatAgent:
@@ -65,18 +53,16 @@ class OpenAICompatAgent:
         self._http = httpx.AsyncClient(timeout=timeout, headers=headers, transport=transport)
         self.system_prompt = system_prompt
         self.temperature = temperature
-        self.max_history_turns = max_history_turns
-        self._history: list[_Turn] = []  # finished (or interrupted) turns, in order
-        self._pending: dict[int, _Turn] = {}
+        self.history = ConversationHistory(max_turns=max_history_turns)
         self._cancelled: set[int] = set()
 
     # -- AgentBridge -------------------------------------------------------
     async def send_user_turn(self, text: str, turn_id: int) -> None:
         self._cancelled.discard(turn_id)
-        self._pending[turn_id] = _Turn(turn_id, text)
+        self.history.begin(turn_id, text)
 
     async def replies(self, turn_id: int) -> AsyncIterator[str]:
-        turn = self._pending.get(turn_id)
+        turn = self.history.pending(turn_id)
         if turn is None:
             return
         body = {"model": self.model, "messages": self.messages(turn.user), "stream": True}
@@ -100,39 +86,22 @@ class OpenAICompatAgent:
                 if delta:
                     turn.reply += delta
                     yield delta
-        if turn_id not in self._cancelled:
-            turn.done = True
-            self._commit(turn)
+        if turn_id not in self._cancelled and turn.heard is None:
+            self.history.commit(turn)
 
     async def cancel(self, turn_id: int) -> None:
         self._cancelled.add(turn_id)
-        self._pending.pop(turn_id, None)
+        self.history.cancel(turn_id)
 
     async def interrupted(self, turn_id: int, heard: str) -> None:
-        turn = self._pending.get(turn_id) or next((t for t in self._history if t.turn_id == turn_id), None)
-        if turn is None:
-            return
-        turn.heard = heard
-        self._commit(turn)
-
-    # -- history -------------------------------------------------------------
-    def _commit(self, turn: _Turn) -> None:
-        self._pending.pop(turn.turn_id, None)
-        if turn not in self._history:
-            self._history.append(turn)
-        del self._history[: -self.max_history_turns]
+        self.history.interrupted(turn_id, heard)
 
     def messages(self, user_text: str) -> list[dict[str, str]]:
-        msgs = [{"role": "system", "content": self.system_prompt}]
-        for t in self._history:
-            msgs.append({"role": "user", "content": t.user})
-            if t.heard is not None:
-                said = t.heard or "(nothing)"
-                msgs.append({"role": "assistant", "content": f"{said} [interrupted by the user here]"})
-            elif t.reply:
-                msgs.append({"role": "assistant", "content": t.reply})
-        msgs.append({"role": "user", "content": user_text})
-        return msgs
+        return [
+            {"role": "system", "content": self.system_prompt},
+            *self.history.messages(),
+            {"role": "user", "content": user_text},
+        ]
 
     async def close(self) -> None:
         await self._http.aclose()

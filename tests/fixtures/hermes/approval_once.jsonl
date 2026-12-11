@@ -1,0 +1,27 @@
+{"dt": 2.281, "event": {"event": "tool.started", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957222.883546, "tool": "execute_code", "preview": "import subprocess print(subprocess.run([\"date\"], capture_output=True, text=True).stdout.strip())"}}
+{"dt": 2.282, "event": {"command": "execute_code <<'PY'\nimport subprocess\nprint(subprocess.run([\"date\"], capture_output=True, text=True).stdout.strip())\nPY", "pattern_key": "execute_code", "pattern_keys": ["execute_code"], "description": "execute_code script execution. The script can spawn subprocesses or mutate files without passing through terminal command approval; approval is one-shot for this run.", "event": "approval.request", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957222.8853564, "choices": ["once", "session", "always", "deny"]}}
+{"dt": 2.284, "event": {"event": "approval.responded", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957222.886824, "choice": "once", "resolved": 1}}
+{"dt": 2.389, "event": {"event": "tool.completed", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957222.9919903, "tool": "execute_code", "duration": 0.108, "error": false}}
+{"dt": 3.701, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3042152, "delta": "\n\nIt"}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3164892, "delta": "'s"}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3165858, "delta": " Friday"}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3166623, "delta": ","}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3167248, "delta": " December"}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3167772, "delta": " "}}
+{"dt": 3.714, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3168287, "delta": "11"}}
+{"dt": 3.729, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3319252, "delta": ","}}
+{"dt": 3.73, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3320205, "delta": " "}}
+{"dt": 3.73, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3320832, "delta": "202"}}
+{"dt": 3.73, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3321416, "delta": "6"}}
+{"dt": 3.73, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3321936, "delta": ","}}
+{"dt": 3.73, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3322427, "delta": " "}}
+{"dt": 3.733, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3357508, "delta": "02"}}
+{"dt": 3.733, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3358448, "delta": ":"}}
+{"dt": 3.733, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3359072, "delta": "47"}}
+{"dt": 3.733, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3359656, "delta": " UTC"}}
+{"dt": 3.744, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3469882, "delta": " on"}}
+{"dt": 3.765, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.36782, "delta": " this"}}
+{"dt": 3.766, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3679185, "delta": " machine"}}
+{"dt": 3.766, "event": {"event": "message.delta", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.368284, "delta": "."}}
+{"dt": 3.779, "event": {"event": "reasoning.available", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3817754, "text": "It's Friday, December 11, 2026, 02:47 UTC on this machine."}}
+{"dt": 3.785, "event": {"event": "run.completed", "run_id": "run_1b5661dedaf546558f2f9db63041a407", "timestamp": 1796957224.3882022, "output": "It's Friday, December 11, 2026, 02:47 UTC on this machine.", "usage": {"input_tokens": 29975, "output_tokens": 248, "total_tokens": 30223}}}
