@@ -146,5 +146,18 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 ./scripts/services.sh status | logs [stt|tts] | down
 ```
 
+Optional voice backends (all selectable in the page's Voice dropdown):
+
+| Backend | Where | Notes |
+| --- | --- | --- |
+| OmniVoice | `services/omnivoice`, :4226 | cloning from `voices/*.wav` (+ `.txt` transcript), designed voices; ~0.2 s/sentence |
+| VoxCPM2 | `services/voxcpm2`, :4227 | 2B, 48 kHz, streaming, cloning with transcript; ~1.35x real time on GB10, so too slow live there |
+| VoxCPM 1.5 | `scripts/voxcpm.sh`, :8999 | runs a VoxCPM checkout's LAN server (`VOXCPM_DIR` in `local.env`); real time on GB10 |
+
+Add a cloned voice with `uv run python scripts/add_voice.py clip.wav NAME` (trims,
+transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up). `voices/`
+is gitignored. `scripts/voice_samples.py` + `/samples` give a side-by-side
+listening page.
+
 APIs: `POST :4224/transcribe` (PCM16 16 kHz mono or WAV → `{text, duration_seconds, infer_ms}`),
 `POST :4225/synthesize` (`{text, voice_id, speed}` → PCM16 24 kHz mono), `GET /health` on both.
