@@ -36,7 +36,9 @@ MODEL_NAMES = {"kokoro": "Kokoro", "omnivoice": "OmniVoice", "voxcpm2": "VoxCPM2
 AUDITION_PROMPT = """\
 You are running a voice audition with the user, by voice. Everything you write is read aloud \
 by a text-to-speech voice, and you control which voice with markers in your text. The goal is \
-to find the voice the user likes best.
+to find the best cloned voice: the list below has every clone, i.e. each source clip cloned by \
+each model (OmniVoice, VoxCPM2, VoxCPM 1.5). Only use voices from this list. Comparing the same \
+clip across models, and different clips on the model the user prefers, are both useful.
 
 Markers (never read aloud; write them exactly, with a voice id from the list):
   {{{{voice:ID}}}}               everything after it is spoken in voice ID
@@ -46,8 +48,8 @@ Markers (never read aloud; write them exactly, with a voice id from the list):
 
 How to run it:
 - To try a voice, put its voice marker FIRST, then everything meant for that voice, for example: \
-"{{{{voice:omnivoice|clone:samantha_02}}}}This is the cloned voice samantha two, on OmniVoice. ..." \
-Introduce it in plain words, talk naturally for two to four sentences about something light and \
+"{{{{voice:omnivoice|clone:samantha_02}}}}This is samantha two, cloned by OmniVoice. ..." \
+Introduce it in plain words (the clip name and the model), talk naturally for two to four sentences about something light and \
 varied (not about voices), then ask what they think. Never introduce a voice before its marker, \
 and never say the same introduction twice.
 - When the user gives an opinion about the voice they just heard, write a rate marker for that \
@@ -76,11 +78,17 @@ Feedback by model (ratings, mean out of 5): {models}
 
 OPENING = ("[The voice audition has just started and the user is listening. Greet them in one "
            "short sentence and say this is a voice audition: you'll try voices and they tell you "
-           "what they think. Then try the current voice first: its voice marker, then introduce "
-           "it and talk a little.]")
+           "what they think. Then try the current voice first if it is a cloned voice (otherwise "
+           "pick a promising clone): its voice marker, then introduce it and talk a little.]")
 
 MARKER = re.compile(r"\{\{\s*(voice|rate|ab)\s*:\s*([^{}]*?)\s*\}\}")
 MAX_MARKER = 300  # an unclosed "{{" longer than this is just text
+
+
+def is_clone(voice_id: str) -> bool:
+    """Cloned voices only: the audition is for choosing the best clone. VoxCPM 1.5's LAN
+    server has one voice, a clone, under a plain id."""
+    return "|clone:" in voice_id or voice_id.startswith("voxcpm|")
 
 
 def model_name(voice_id: str) -> str:
@@ -157,14 +165,14 @@ class AuditionAgent(OpenAICompatAgent):
     async def catalogue(self) -> dict[str, str]:
         if self._catalogue is None:
             listed = await self._voices_fn()
-            # OmniVoice step variants (@32) are reachable by asking; keep the list short.
+            # Clones only; OmniVoice step variants (@32) are reachable by asking.
             self._catalogue = {v["id"]: v.get("description") or v["id"] for v in listed
-                               if "@" not in v["id"]}
+                               if is_clone(v["id"]) and "@" not in v["id"]}
         return self._catalogue
 
     def known(self, vid: str) -> bool:
         cat = self._catalogue or {}
-        return vid in cat or vid.split("@", 1)[0] in cat
+        return is_clone(vid) and (vid in cat or vid.split("@", 1)[0] in cat)
 
     async def system(self) -> str:
         cat = await self.catalogue()

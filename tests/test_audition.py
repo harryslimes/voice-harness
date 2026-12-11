@@ -39,7 +39,7 @@ async def voices():
 def agent(server: Server, tmp_path) -> AuditionAgent:
     return AuditionAgent(base_url="http://x/v1", model="m", api_key="k",
                          transport=httpx.MockTransport(server.handler), voices=voices,
-                         current_voice="kokoro|af_heart",
+                         current_voice="voxcpm2|clone:her",
                          store=FeedbackStore(tmp_path / "fb.json"), session="s1")
 
 
@@ -67,7 +67,7 @@ def test_marker_stream_splits_markers_across_chunks():
 
 
 async def test_feedback_then_switch_in_one_reply(tmp_path):
-    s = Server([["Got it, too flat. {{rate:kokoro|af_heart|2|too flat}}",
+    s = Server([["Got it, too flat. {{rate:voxcpm2|clone:her|2|too flat}}",
                  "{{voice:omnivoice|clone:samantha_02}}This is samantha two, on OmniVoice."]])
     a = agent(s, tmp_path)
     await a.send_user_turn("meh, it's flat", 1)
@@ -76,7 +76,7 @@ async def test_feedback_then_switch_in_one_reply(tmp_path):
                    "This is samantha two, on OmniVoice."]
     assert len(s.requests) == 1 and "tools" not in s.requests[0]  # one response, no tool rounds
     assert a.current_voice == "omnivoice|clone:samantha_02"
-    assert FeedbackStore(tmp_path / "fb.json").summary()["kokoro|af_heart"].mean == 2
+    assert FeedbackStore(tmp_path / "fb.json").summary()["voxcpm2|clone:her"].mean == 2
     prompt = await a.system()
     assert "rated 2.0/5 x1" in prompt and "too flat" in prompt
     assert "Current voice: omnivoice|clone:samantha_02" in prompt
@@ -100,15 +100,15 @@ async def test_unknown_voice_marker_is_dropped(tmp_path):
     a.on_event = seen.append
     await a.send_user_turn("try nope", 1)
     assert await run(a, 1) == ["Still me."]
-    assert a.current_voice == "kokoro|af_heart" and "unknown voice" in seen[0]["error"]
+    assert a.current_voice == "voxcpm2|clone:her" and "unknown voice" in seen[0]["error"]
 
 
 async def test_ab_marker_and_elo(tmp_path):
-    s = Server([["B it is. {{ab:kokoro|af_bella|omnivoice|clone:samantha_02|b|warmer}}"]])
+    s = Server([["B it is. {{ab:voxcpm2|clone:her|omnivoice|clone:samantha_02|b|warmer}}"]])
     a = agent(s, tmp_path)
     await a.send_user_turn("the second one", 1)
     await run(a, 1)
-    assert a.events[-1] == {"marker": "ab", "a": "kokoro|af_bella",
+    assert a.events[-1] == {"marker": "ab", "a": "voxcpm2|clone:her",
                             "b": "omnivoice|clone:samantha_02", "winner": "b"}
     assert FeedbackStore(tmp_path / "fb.json").summary()["omnivoice|clone:samantha_02"].ab_wins == 1
 
@@ -123,3 +123,14 @@ def test_store_elo(tmp_path):
     assert (summ["omnivoice|clone:samantha_02"].ab_wins, summ["voxcpm2|clone:her"].ab_losses) == (2, 2)
     store.rate("voxcpm2|clone:her", 1, "muffled")
     assert store.model_summary()["voxcpm2"] == (1, 1.0)
+
+
+async def test_catalogue_is_clones_only(tmp_path):
+    s = Server([["{{voice:kokoro|af_bella}}Still the clone."]])
+    a = agent(s, tmp_path)
+    voices_part = (await a.system()).split("Voices (")[1]
+    assert "kokoro|" not in voices_part
+    assert "omnivoice|clone:samantha_02 |" in voices_part and "voxcpm2|clone:her |" in voices_part
+    await a.send_user_turn("try bella", 1)
+    assert await run(a, 1) == ["Still the clone."]  # non-clone switch refused
+    assert "unknown voice" in a.events[-1]["error"]
