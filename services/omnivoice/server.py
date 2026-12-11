@@ -30,6 +30,8 @@ from fastapi.responses import JSONResponse, Response
 SAMPLE_RATE = 24000
 MODEL = os.getenv("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
 REVISION = os.getenv("OMNIVOICE_REVISION") or None
+FLASHINFER = os.getenv("OMNIVOICE_FLASHINFER", "1") == "1"
+CUDA_GRAPH = os.getenv("OMNIVOICE_CUDA_GRAPH", "0") == "1"
 NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "16"))
 VOICES_DIR = Path(os.getenv("OMNIVOICE_VOICES", "/voices"))
 DESIGNS = {
@@ -70,10 +72,18 @@ def _load() -> None:
     if REVISION:
         kwargs["revision"] = REVISION
     model = OmniVoice.from_pretrained(MODEL, **kwargs)
+    if FLASHINFER:
+        # FlashInfer packed attention + fused kernels: ~2.1x faster per sentence on GB10
+        # (16 steps 405 -> 190 ms), same word accuracy and speaker similarity. The output is
+        # not bit-identical to SDPA. CUDA graphs add only ~4% here, so they are opt-in.
+        from omnivoice.models.omnivoice_flashinfer import apply_flashinfer
+
+        apply_flashinfer(model, enable_cuda_graph=CUDA_GRAPH)
+        print(f"FlashInfer on (CUDA graphs {'on' if CUDA_GRAPH else 'off'})", flush=True)
     with _lock:
         _model = model
         _load_clones()
-        _generate("Ready.", "auto", 1.0)  # warm up kernels
+        _generate("Ready.", "auto", 1.0)  # warm up kernels (FlashInfer compiles here, first run)
         _ready = True
     print(f"OmniVoice ready; voices: {sorted(_prompts) + sorted(DESIGNS) + ['auto']}", flush=True)
 

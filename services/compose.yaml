@@ -48,10 +48,13 @@ services:
       LISTEN_PORT: "4226"
       OMNIVOICE_REVISION: ${OMNIVOICE_REVISION:-3fc979d1cd72492cd679c5ac2611e0d7ac047ba1}
       OMNIVOICE_STEPS: ${OMNIVOICE_STEPS:-16}
+      OMNIVOICE_FLASHINFER: ${OMNIVOICE_FLASHINFER:-1}
+      OMNIVOICE_CUDA_GRAPH: ${OMNIVOICE_CUDA_GRAPH:-0}
     ports:
       - "${VH_BIND_IP:-127.0.0.1}:${OMNIVOICE_PORT:-4226}:4226"
     volumes:
       - hf-cache:/root/.cache/huggingface
+      - flashinfer-cache:/root/.cache/flashinfer
       - ../voices:/voices
     restart: unless-stopped
     healthcheck:
@@ -82,3 +85,4 @@ services:
 
 volumes:
   hf-cache:
+  flashinfer-cache:
