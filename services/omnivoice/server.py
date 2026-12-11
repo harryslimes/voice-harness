@@ -8,6 +8,7 @@ GET  /health      -> 200 once loaded, 503 while loading
 Voices:
   clone:<name>   from /voices/<name>.wav (+ optional <name>.txt transcript);
                  encoded once, cached as /voices/<name>.pt
+  <voice>@<N>    the same voice with N diffusion steps (e.g. clone:her@32)
   design:<attrs> voice design from comma-separated attributes, e.g.
                  "design:female, low pitch, british accent"
   auto           the model picks a voice
@@ -80,6 +81,9 @@ def _load() -> None:
 def _generate(text: str, voice: str, speed: float, num_step: int | None = None) -> tuple[np.ndarray, float]:
     from omnivoice.models.omnivoice import OmniVoiceGenerationConfig
 
+    voice, _, step_suffix = voice.partition("@")
+    if step_suffix.isdigit():
+        num_step = num_step or max(4, min(64, int(step_suffix)))
     kwargs: dict = {"text": text, "speed": speed,
                     "generation_config": OmniVoiceGenerationConfig(num_step=num_step or NUM_STEP)}
     if voice in _prompts:
@@ -116,7 +120,12 @@ async def health():
 
 @app.get("/voices")
 async def voices():
-    out = [{"id": k, "description": f"Cloned: {k.removeprefix('clone:')}", "kind": "clone"} for k in sorted(_prompts)]
+    out = []
+    for k in sorted(_prompts):
+        name = k.removeprefix("clone:")
+        out.append({"id": k, "description": f"Cloned: {name} ({NUM_STEP} steps)", "kind": "clone"})
+        if NUM_STEP != 32:
+            out.append({"id": f"{k}@32", "description": f"Cloned: {name} (32 steps)", "kind": "clone"})
     out += [{"id": k, "description": d, "kind": "design"} for k, d in DESIGNS.items()]
     out.append({"id": "auto", "description": "Auto voice (varies)", "kind": "auto"})
     return {"voices": out}

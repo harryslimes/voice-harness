@@ -15,11 +15,12 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
 import httpx
-from pipecat.frames.frames import ErrorFrame, Frame, InputTransportMessageFrame
+from pipecat.frames.frames import ErrorFrame, Frame, InputTransportMessageFrame, InterruptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 
+from voice_harness.core.stream_buffer import PlaybackClock, RateModel
 from voice_harness.debug.trace import Trace
 
 SAMPLE_RATE = 24000
@@ -67,6 +68,8 @@ class HttpTTSService(TTSService):
         )
         self._trace = trace
         self._http = httpx.AsyncClient(timeout=60.0)
+        self._clock = PlaybackClock()  # unplayed audio already yielded
+        self._rates: dict[str, RateModel] = {}  # learned per streaming backend
 
     @property
     def voice_spec(self) -> str:
@@ -81,6 +84,8 @@ class HttpTTSService(TTSService):
         return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if isinstance(frame, InterruptionFrame):
+            self._clock.reset()
         if isinstance(frame, InputTransportMessageFrame):
             msg = frame.message
             if isinstance(msg, dict) and msg.get("type") == "set_voice" and msg.get("voice"):
@@ -117,11 +122,18 @@ class HttpTTSService(TTSService):
             yield frame
 
     async def _run_voxcpm(self, backend: TTSBackend, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
-        """Stream PCM16 from VoxCPM's /tts_stream as it is generated."""
+        """Stream PCM16 from a VoxCPM server's /tts_stream as it is generated.
+
+        If the backend generates slower than real time, hold back just enough
+        audio (core/stream_buffer.py) that the sentence then plays without gaps.
+        """
         body = {"text": text, "voice_id": self._voice, "cfg_value": 2.0, "inference_timesteps": 10,
-                "prefill_chunks": 3}
+                "prefill_chunks": 1}
+        rates = self._rates.setdefault(backend.name, RateModel())
+        need = rates.lead_needed(len(text))
         t0 = time.perf_counter()
         first_ms: float | None = None
+        released_ms: float | None = None
         total = 0
         try:
             async with self._http.stream("POST", f"{backend.url.rstrip('/')}/tts_stream", json=body) as r:
@@ -130,17 +142,42 @@ class HttpTTSService(TTSService):
                 await self.start_tts_usage_metrics(text)
 
                 async def chunks():
-                    nonlocal first_ms, total
+                    nonlocal first_ms, released_ms, total
                     leftover = b""
+                    held: list[bytes] = []
+                    held_bytes = 0
+                    released = need <= 0
+
+                    def release():
+                        nonlocal released, released_ms
+                        released, released_ms = True, (time.perf_counter() - t0) * 1000
+                        self._clock.queued(held_bytes / 2 / rate)
+
                     async for data in r.aiter_bytes():
                         data = leftover + data
                         usable = len(data) - len(data) % 2  # whole PCM16 samples only
                         leftover = data[usable:]
-                        if usable:
-                            if first_ms is None:
-                                first_ms = (time.perf_counter() - t0) * 1000
-                            total += usable
-                            yield data[:usable]
+                        if not usable:
+                            continue
+                        if first_ms is None:
+                            first_ms = (time.perf_counter() - t0) * 1000
+                        total += usable
+                        piece = data[:usable]
+                        if released:
+                            self._clock.queued(usable / 2 / rate)
+                            yield piece
+                            continue
+                        held.append(piece)
+                        held_bytes += usable
+                        if self._clock.backlog() + held_bytes / 2 / rate >= need:
+                            release()
+                            for h in held:
+                                yield h
+                            held = []
+                    if held:  # stream ended before the lead was reached
+                        release()
+                        for h in held:
+                            yield h
 
                 async for frame in self._stream_audio_frames_from_iterator(
                     chunks(), in_sample_rate=rate, context_id=context_id
@@ -148,12 +185,16 @@ class HttpTTSService(TTSService):
                     await self.stop_ttfb_metrics()
                     yield frame
         except httpx.HTTPError as e:
-            yield ErrorFrame(error=f"TTS (voxcpm) failed: {e}")
+            yield ErrorFrame(error=f"TTS ({self._backend}) failed: {e}")
             return
+        gen_s = time.perf_counter() - t0
+        audio_s = total / 2 / rate
+        rates.observe(audio_s, gen_s, len(text))
         if self._trace is not None:
             self._trace.emit("tts_synth", backend=self._backend, first_audio_ms=_round(first_ms),
-                             ms=_round((time.perf_counter() - t0) * 1000),
-                             audio_s=round(total / 2 / rate, 2), chars=len(text))
+                             released_ms=_round(released_ms), lead_s=round(need, 2),
+                             ms=_round(gen_s * 1000), audio_s=round(audio_s, 2), chars=len(text),
+                             gen_speed=round(rates.gen_speed, 2))
 
     async def cleanup(self):
         await self._http.aclose()
