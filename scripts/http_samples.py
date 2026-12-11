@@ -76,6 +76,13 @@ def plan() -> list[tuple]:
                   VOXCPM2, "voxcpm", v, {}))
     p.append(("voxcpm15", "VoxCPM 1.5 (your LAN server)", "voxcpm15_her", "VoxCPM 1.5 · Cloned her",
               VOXCPM15, "voxcpm", "her", {}))
+    # Candidate clips cut from the film (voices/samantha_NN.wav), one row per clip and model.
+    for wav in sorted(VOICES.glob("samantha_*.wav")):
+        n = wav.stem
+        p.append(("film", "Film candidates · OmniVoice (16 steps)", f"film_omni_{n}",
+                  f"OmniVoice · cloned from {n}", OMNIVOICE, "synthesize", f"clone:{n}", {}))
+        p.append(("film", "Film candidates · VoxCPM2", f"film_voxcpm2_{n}",
+                  f"VoxCPM2 · cloned from {n}", VOXCPM2, "voxcpm", f"clone:{n}", {}))
     return p
 
 
@@ -109,7 +116,8 @@ def up(c: httpx.Client, url: str) -> bool:
 def reference_entries() -> list[dict]:
     """The source clips, cut into one file each, so the clones can be compared."""
     out = []
-    labels = {"her": "her.wav (original)", "her_full": "her_full.wav (original, 15 s)",
+    labels = {n.stem: f"{n.name} (cut from the film)" for n in sorted(VOICES.glob("samantha_*.wav"))}
+    labels |= {"her": "her.wav (original)", "her_full": "her_full.wav (original, 15 s)",
               "her_enh": "her_enh.wav (her.wav restored with resemble-enhance)",
               "her_sr": "her_sr.wav (her.wav upscaled with AudioSR)",
               "her_soft": "her_soft.wav (her.wav gently restored, resemble-enhance λ 0.5)",
@@ -123,7 +131,9 @@ def reference_entries() -> list[dict]:
         with wave.open(str(src)) as w, wave.open(str(d / "0.wav"), "wb") as o:
             o.setparams(w.getparams())
             o.writeframes(w.readframes(w.getnframes()))
-        out.append({"key": f"reference_{name}", "model": "Reference clips (clone sources)",
+        model = ("Film candidates · source clips" if name.startswith("samantha_")
+                 else "Reference clips (clone sources)")
+        out.append({"key": f"reference_{name}", "model": model,
                     "label": f"Source clip · {desc}", "ms": None})
     return out
 
@@ -173,7 +183,8 @@ def main() -> None:
             entries[key] = {"key": key, "model": model, "label": label, "ms": round(ms)}
 
     order = ["Reference", "Kokoro", "OmniVoice (k2-fsa) · live", "OmniVoice (k2-fsa) · offline",
-             "VoxCPM2", "VoxCPM 1.5"]
+             "VoxCPM2", "VoxCPM 1.5", "Film candidates · source", "Film candidates · Omni",
+             "Film candidates · VoxCPM2"]
 
     def rank(e: dict) -> int:
         return next((i for i, p in enumerate(order) if e["model"].startswith(p)), len(order))
