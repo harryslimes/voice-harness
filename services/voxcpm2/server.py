@@ -29,7 +29,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 MODEL = os.getenv("VOXCPM_MODEL", "openbmb/VoxCPM2")
 VOICES_DIR = Path(os.getenv("VOXCPM_VOICES", "/voices"))
-OPTIMIZE = os.getenv("VOXCPM_OPTIMIZE", "1") == "1"
+# torch.compile is off by default: on GB10 the compiled model runs at 1.31x real time,
+# eager at 0.81x (measured on the her clone, 10 timesteps).
+OPTIMIZE = os.getenv("VOXCPM_OPTIMIZE", "0") == "1"
 DESIGNS = {
     "design:A young woman, warm, gentle and expressive voice": "Designed: young woman, warm",
     "design:A woman in her thirties, calm, clear and friendly voice": "Designed: woman, calm",
@@ -93,8 +95,19 @@ def _stream(text: str, voice: str, cfg: float, steps: int):
 
 
 @asynccontextmanager
+def _load_or_exit() -> None:
+    """GB10 sometimes refuses the KV-cache allocation at start-up (CUDA out of memory with
+    plenty free); a CUDA error is sticky, so exit and let Docker restart the container."""
+    try:
+        _load()
+    except Exception as e:  # noqa: BLE001
+        print(f"VoxCPM2 failed to load: {e!r}; exiting for a restart", flush=True)
+        time.sleep(5)
+        os._exit(1)
+
+
 async def lifespan(_app):
-    threading.Thread(target=_load, daemon=True).start()
+    threading.Thread(target=_load_or_exit, daemon=True).start()
     yield
 
 
