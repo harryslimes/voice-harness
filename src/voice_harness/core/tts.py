@@ -1,13 +1,16 @@
-"""TTS over HTTP: Kokoro (services/tts) and OmniVoice (services/omnivoice).
+"""TTS over HTTP: Kokoro (services/tts), OmniVoice (services/omnivoice) and VoxCPM.
 
-Both services share one API (POST /synthesize -> PCM16 24 kHz), so a single
-TTS service can switch backend and voice mid-session. The client switches with
+Kokoro and OmniVoice share one API (POST /synthesize -> PCM16 24 kHz). VoxCPM
+(the VoxCPM repo's scripts/lan_tts_server.py) streams PCM16 at its native rate
+from POST /tts_stream, with one voice fixed at server start. A single TTS
+service switches backend and voice mid-session. The client switches with
 a ``{"type": "set_voice", "voice": "<backend>|<voice_id>"}`` message; the new
 voice applies from the next sentence.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
@@ -28,6 +31,8 @@ class TTSBackend:
     url: str
     default_voice: str
     speed: float = 1.0
+    kind: str = "synthesize"  # "synthesize" (Kokoro/OmniVoice API) or "voxcpm"
+    label: str = ""  # display name for a fixed-voice backend (voxcpm)
 
 
 def parse_voice(spec: str | None, backends: dict[str, TTSBackend], default: str) -> tuple[str, str]:
@@ -84,6 +89,10 @@ class HttpTTSService(TTSService):
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         backend = self._backends[self._backend]
+        if backend.kind == "voxcpm":
+            async for frame in self._run_voxcpm(backend, text, context_id):
+                yield frame
+            return
         try:
             r = await self._http.post(
                 f"{backend.url.rstrip('/')}/synthesize",
@@ -107,6 +116,44 @@ class HttpTTSService(TTSService):
             await self.stop_ttfb_metrics()
             yield frame
 
+    async def _run_voxcpm(self, backend: TTSBackend, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
+        """Stream PCM16 from VoxCPM's /tts_stream as it is generated."""
+        body = {"text": text, "cfg_value": 2.0, "inference_timesteps": 10, "prefill_chunks": 3}
+        t0 = time.perf_counter()
+        first_ms: float | None = None
+        total = 0
+        try:
+            async with self._http.stream("POST", f"{backend.url.rstrip('/')}/tts_stream", json=body) as r:
+                r.raise_for_status()
+                rate = int(r.headers.get("X-Sample-Rate", "44100"))
+                await self.start_tts_usage_metrics(text)
+
+                async def chunks():
+                    nonlocal first_ms, total
+                    leftover = b""
+                    async for data in r.aiter_bytes():
+                        data = leftover + data
+                        usable = len(data) - len(data) % 2  # whole PCM16 samples only
+                        leftover = data[usable:]
+                        if usable:
+                            if first_ms is None:
+                                first_ms = (time.perf_counter() - t0) * 1000
+                            total += usable
+                            yield data[:usable]
+
+                async for frame in self._stream_audio_frames_from_iterator(
+                    chunks(), in_sample_rate=rate, context_id=context_id
+                ):
+                    await self.stop_ttfb_metrics()
+                    yield frame
+        except httpx.HTTPError as e:
+            yield ErrorFrame(error=f"TTS (voxcpm) failed: {e}")
+            return
+        if self._trace is not None:
+            self._trace.emit("tts_synth", backend=self._backend, first_audio_ms=_round(first_ms),
+                             ms=_round((time.perf_counter() - t0) * 1000),
+                             audio_s=round(total / 2 / rate, 2), chars=len(text))
+
     async def cleanup(self):
         await self._http.aclose()
         await super().cleanup()
@@ -117,6 +164,16 @@ async def list_voices(backends: dict[str, TTSBackend]) -> list[dict]:
     out: list[dict] = []
     async with httpx.AsyncClient(timeout=3.0) as c:
         for b in backends.values():
+            if b.kind == "voxcpm":
+                try:
+                    h = await c.get(f"{b.url.rstrip('/')}/health")
+                    ok = h.status_code == 200 and h.json().get("ok")
+                except (httpx.HTTPError, ValueError):
+                    ok = False
+                if ok:
+                    out.append({"id": f"{b.name}|{b.default_voice}", "backend": b.name,
+                                "description": b.label or b.default_voice})
+                continue
             try:
                 r = await c.get(f"{b.url.rstrip('/')}/voices")
                 r.raise_for_status()
@@ -129,6 +186,10 @@ async def list_voices(backends: dict[str, TTSBackend]) -> list[dict]:
                 out.append({"id": f"{b.name}|{v['id']}", "backend": b.name,
                             "description": v.get("description", v["id"])})
     return out
+
+
+def _round(v: float | None) -> float | None:
+    return None if v is None else round(v, 1)
 
 
 def _float(v: str | None) -> float | None:

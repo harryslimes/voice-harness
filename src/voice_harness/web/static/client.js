@@ -238,7 +238,7 @@ async function loadVoices() {
   }
   for (const [backend, vs] of groups) {
     const og = document.createElement("optgroup");
-    og.label = backend === "omnivoice" ? "OmniVoice" : backend === "kokoro" ? "Kokoro" : backend;
+    og.label = { omnivoice: "OmniVoice", kokoro: "Kokoro", voxcpm: "VoxCPM" }[backend] || backend;
     for (const v of vs) og.appendChild(new Option(v.description, v.id));
     sel.appendChild(og);
   }
