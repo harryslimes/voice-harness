@@ -89,7 +89,19 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 
     @app.get("/")
     async def index():
-        return FileResponse(STATIC / "index.html")
+        """index.html with each static file's URL versioned by its content, so a phone
+        that cached an older client.js must fetch the new one."""
+        import hashlib
+
+        from fastapi.responses import HTMLResponse
+
+        page = (STATIC / "index.html").read_text()
+        for name in ("client.js", "capture-worklet.js"):
+            path = STATIC / name
+            if path.exists():
+                v = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+                page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={v}"')
+        return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
     models_cache: dict = {"at": 0.0, "models": []}
 
@@ -220,7 +232,6 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
     async def recording(name: str):
         """A live session's outbound audio (see HarnessSerializer record)."""
         from fastapi import HTTPException
-        from fastapi.responses import FileResponse
 
         path = TRACE_DIR / name
         if not (name.startswith("session-") and name.endswith(".wav")) or path.parent != TRACE_DIR \

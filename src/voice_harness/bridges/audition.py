@@ -36,7 +36,8 @@ How to run it:
 for example "This is the cloned voice samantha two, on OmniVoice.", then talk naturally for two \
 to four sentences about something light and varied (not about voices) so they can hear it, then \
 ask what they think. Keep it short.
-- When the user gives an opinion, call record_feedback for the voice they were listening to, \
+- Only when the user gives an opinion about a voice they heard, call record_feedback for that voice \
+(never before they have said what they think, and never on the opening turn), \
 with a rating from 1 (awful) to 5 (love it) that matches their words, and their reasons in a few \
 words. Then pick the next voice and try it.
 - Choose wisely: use the feedback summary below. Stop offering voices and whole models the user \
@@ -94,7 +95,8 @@ def model_name(voice_id: str) -> str:
 OPENING = ("[The voice audition session has just started and the user is listening; this "
            "line is from the app, not the user. Greet them in one short sentence, say this is a "
            "voice audition where you'll try different voices and they tell you what they think, "
-           "then try the first voice.]")
+           "then try the current voice first (the one the user picked); call switch_voice with "
+           "its id before introducing it.]")
 
 
 class AuditionAgent(OpenAICompatAgent):
@@ -195,6 +197,7 @@ class AuditionAgent(OpenAICompatAgent):
                                  "content": json.dumps(result)})
             if content and not content.endswith((" ", "\n")):
                 turn.reply += " "
+                yield " "  # keep sentences apart in the transcript across the switch
         if turn_id not in self._cancelled and turn.heard is None:
             self.history.commit(turn)
 
