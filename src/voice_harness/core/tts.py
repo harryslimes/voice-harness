@@ -35,6 +35,21 @@ class TTSBackend:
     speed: float = 1.0
     kind: str = "synthesize"  # "synthesize" (Kokoro/OmniVoice API) or "voxcpm"
     label: str = ""  # display name for a fixed-voice backend (voxcpm)
+    gen_speed: float | None = None  # streaming backends: expected audio s per wall s (rate model prior)
+
+
+# Learned generation speed per streaming backend, shared by all sessions in this
+# process, so a new session does not start from a guess.
+_RATES: dict[str, RateModel] = {}
+
+
+def rate_model(backend: TTSBackend) -> RateModel:
+    if backend.name not in _RATES:
+        m = RateModel()
+        if backend.gen_speed is not None:
+            m.gen_speed = backend.gen_speed
+        _RATES[backend.name] = m
+    return _RATES[backend.name]
 
 
 def parse_voice(spec: str | None, backends: dict[str, TTSBackend], default: str) -> tuple[str, str]:
@@ -70,7 +85,6 @@ class HttpTTSService(TTSService):
         self._trace = trace
         self._http = httpx.AsyncClient(timeout=60.0)
         self._clock = PlaybackClock()  # unplayed audio already yielded
-        self._rates: dict[str, RateModel] = {}  # learned per streaming backend
 
     @property
     def voice_spec(self) -> str:
@@ -134,7 +148,7 @@ class HttpTTSService(TTSService):
         """
         body = {"text": text, "voice_id": self._voice, "cfg_value": 2.0, "inference_timesteps": 10,
                 "prefill_chunks": 1}
-        rates = self._rates.setdefault(backend.name, RateModel())
+        rates = rate_model(backend)
         need = rates.lead_needed(len(text))
         t0 = time.perf_counter()
         first_ms: float | None = None

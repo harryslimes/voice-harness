@@ -179,6 +179,14 @@ Other tools can speak with these voices through an OpenAI-compatible
 `TALK_VOICE_MODE=cascade TALK_CASCADE_TTS=openai TALK_CASCADE_OPENAI_BASE_URL=https://<host>:8770/v1`
 and the voice id as the voice.
 
+An OpenAI-Realtime-compatible WebSocket runs the same voice session for other
+front ends: `wss://<host>:8770/v1/realtime` (`?model=` LiteLLM model, `?voice=` voice
+id, `?compat=beta` for the pre-GA `response.audio.delta` event names). PCM16 24 kHz
+both ways; turn detection is always ours; `session.update` instructions are added to
+the agent's prompt and its voice switches the voice; text items are not supported
+yet. Same optional `VH_SPEECH_API_KEY` (bearer header or `openai-insecure-api-key.<key>`
+subprotocol).
+
 Add a cloned voice with `uv run python scripts/add_voice.py clip.wav NAME` (trims,
 transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up; Breeze reads clips per request). `voices/`
 is gitignored. `scripts/voice_samples.py` + `/samples` give a side-by-side

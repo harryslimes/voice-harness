@@ -1,0 +1,269 @@
+"""OpenAI-Realtime-compatible WebSocket: ``/v1/realtime``.
+
+A client that speaks the OpenAI Realtime API (GA event names by default;
+``?compat=beta`` for the older ``response.audio.delta`` names) gets the same
+session as the browser page: our VAD + Smart Turn, Parakeet, the agent
+(LiteLLM model, ``?model=``) and our TTS voices (``?voice=`` or
+``session.audio.output.voice``, any id from ``GET /v1/audio/voices``).
+
+Turn detection is always ours (server side), whatever ``turn_detection`` the
+client asks for. Audio is PCM16 mono 24 kHz both ways (base64 in JSON events).
+
+Client -> server events handled:
+  session.update                  instructions are added to the agent's voice prompt;
+                                  a voice id switches the voice. Answers session.updated.
+  input_audio_buffer.append       microphone audio
+  input_audio_buffer.clear/commit acknowledged (our VAD decides turns)
+  response.cancel, conversation.item.truncate
+                                  acknowledged (we detect barge-in ourselves and cut
+                                  the agent's turn back to what was played)
+Server -> client events sent:
+  session.created / session.updated, error
+  input_audio_buffer.speech_started / speech_stopped / committed
+  conversation.item.created (user), conversation.item.input_audio_transcription.completed
+  response.created, response.output_item.added, response.content_part.added,
+  response.output_audio.delta, response.output_audio_transcript.delta,
+  response.output_audio.done, response.output_audio_transcript.done,
+  response.content_part.done, response.output_item.done, response.done
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+
+from pipecat.audio.utils import create_stream_resampler
+from pipecat.frames.frames import (
+    Frame,
+    InputAudioRawFrame,
+    InputTransportMessageFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    OutputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
+)
+from pipecat.serializers.base_serializer import FrameSerializer
+
+WIRE_RATE = 24000
+PIPELINE_IN_RATE = 16000
+
+# Trace events the realtime serializer needs (run_session echoes these to it).
+REALTIME_EVENTS = {
+    "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
+    "reply_end", "barge_in", "reply_cancelled", "agent_error",
+}
+
+BETA_NAMES = {
+    "response.output_audio.delta": "response.audio.delta",
+    "response.output_audio.done": "response.audio.done",
+    "response.output_audio_transcript.delta": "response.audio_transcript.delta",
+    "response.output_audio_transcript.done": "response.audio_transcript.done",
+}
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:20]}"
+
+
+class RealtimeSerializer(FrameSerializer):
+    """Translates between OpenAI Realtime events and the pipeline's frames.
+
+    on_session(session_dict) is called after each session.update so the server can
+    apply instructions to the agent."""
+
+    def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
+                 beta: bool = False, on_session: Callable[[dict], None] | None = None):
+        super().__init__()
+        self._send = send  # for events beyond the one the transport sends per frame
+        self._beta = beta
+        self._on_session = on_session
+        self._resampler = create_stream_resampler()
+        self.session = {
+            "id": _id("sess"), "object": "realtime.session", "type": "realtime", "model": model,
+            "output_modalities": ["audio"], "instructions": "",
+            "audio": {
+                "input": {"format": {"type": "audio/pcm", "rate": WIRE_RATE},
+                          "turn_detection": {"type": "server_vad"}},
+                "output": {"format": {"type": "audio/pcm", "rate": WIRE_RATE}, "voice": voice},
+            },
+        }
+        self._resp: dict | None = None  # the response being spoken
+        self._user_item: str | None = None
+        self._reply_done = False  # the agent's text for this turn is complete (often before audio starts)
+        self._speaking_user = False
+        self._audio_ms = 0  # input audio received, for audio_start_ms / audio_end_ms
+
+    # ---- helpers -------------------------------------------------------------------------
+    def _ev(self, type_: str, **fields) -> str:
+        if self._beta:
+            type_ = BETA_NAMES.get(type_, type_)
+        return json.dumps({"type": type_, "event_id": _id("event"), **fields}, ensure_ascii=False)
+
+    def session_created(self) -> str:
+        return self._ev("session.created", session=self.session)
+
+    def _start_response(self) -> list[str]:
+        rid, iid = _id("resp"), _id("item")
+        self._resp = {"id": rid, "item": iid, "transcript": ""}
+        item = {"id": iid, "object": "realtime.item", "type": "message", "role": "assistant",
+                "status": "in_progress", "content": []}
+        return [
+            self._ev("response.created", response={"id": rid, "object": "realtime.response",
+                                                   "status": "in_progress", "output": []}),
+            self._ev("response.output_item.added", response_id=rid, output_index=0, item=item),
+            self._ev("response.content_part.added", response_id=rid, item_id=iid, output_index=0,
+                     content_index=0, part={"type": "audio", "transcript": ""}),
+        ]
+
+    def _finish_response(self, status: str) -> list[str]:
+        r, self._resp = self._resp, None
+        if r is None:
+            return []
+        ids = {"response_id": r["id"], "item_id": r["item"], "output_index": 0, "content_index": 0}
+        part = {"type": "audio", "transcript": r["transcript"].strip()}
+        item = {"id": r["item"], "object": "realtime.item", "type": "message", "role": "assistant",
+                "status": "completed" if status == "completed" else "incomplete", "content": [part]}
+        return [
+            self._ev("response.output_audio.done", **ids),
+            self._ev("response.output_audio_transcript.done", transcript=part["transcript"], **ids),
+            self._ev("response.content_part.done", part=part, **ids),
+            self._ev("response.output_item.done", response_id=r["id"], output_index=0, item=item),
+            self._ev("response.done", response={"id": r["id"], "object": "realtime.response",
+                                                "status": status, "output": [item]}),
+        ]
+
+    # ---- server -> client ----------------------------------------------------------------
+    async def serialize(self, frame: Frame) -> str | bytes | None:
+        out = await self._events_for(frame)
+        if not out:
+            return None
+        for ev in out[:-1]:
+            await self._send(ev)
+        return out[-1]  # the transport sends the last one, and paces audio after it
+
+    async def _events_for(self, frame: Frame) -> list[str]:
+        out: list[str] = []
+        if isinstance(frame, OutputAudioRawFrame):
+            if self._resp is None:
+                out += self._start_response()
+            audio = frame.audio
+            if frame.sample_rate != WIRE_RATE:
+                audio = await self._resampler.resample(audio, frame.sample_rate, WIRE_RATE)
+            out.append(self._ev("response.output_audio.delta", response_id=self._resp["id"],
+                                item_id=self._resp["item"], output_index=0, content_index=0,
+                                delta=base64.b64encode(audio).decode()))
+        elif isinstance(frame, InterruptionFrame):
+            out += self._cancelled()
+        elif isinstance(frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)):
+            msg = frame.message
+            if isinstance(msg, dict) and msg.get("type") == "trace":
+                out += self._on_trace(msg.get("event") or {})
+        return out
+
+    def _cancelled(self) -> list[str]:
+        out = []
+        if not self._speaking_user:  # the client stops playback on speech_started
+            self._speaking_user = True
+            out.append(self._ev("input_audio_buffer.speech_started", audio_start_ms=self._audio_ms,
+                                item_id=self._next_user_item()))
+        return out + self._finish_response("cancelled")
+
+    def _next_user_item(self) -> str:
+        self._user_item = self._user_item or _id("item")
+        return self._user_item
+
+    def _on_trace(self, e: dict) -> list[str]:
+        ev = e.get("ev")
+        if ev == "vad_start" and self._resp is None and not self._speaking_user:
+            self._speaking_user = True
+            return [self._ev("input_audio_buffer.speech_started", audio_start_ms=self._audio_ms,
+                             item_id=self._next_user_item())]
+        if ev == "barge_in":
+            return self._cancelled()
+        if ev == "vad_stop" and self._speaking_user:
+            self._speaking_user = False
+            return [self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms,
+                             item_id=self._next_user_item())]
+        if ev == "bridge_send":
+            self._reply_done = False
+            iid, self._user_item = self._next_user_item(), None
+            text = e.get("text") or ""
+            item = {"id": iid, "object": "realtime.item", "type": "message", "role": "user",
+                    "status": "completed", "content": [{"type": "input_audio", "transcript": text}]}
+            out = []
+            if self._speaking_user:
+                self._speaking_user = False
+                out.append(self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms, item_id=iid))
+            return out + [
+                self._ev("input_audio_buffer.committed", item_id=iid, previous_item_id=None),
+                self._ev("conversation.item.created", previous_item_id=None, item=item),
+                self._ev("conversation.item.input_audio_transcription.completed", item_id=iid,
+                         content_index=0, transcript=text),
+            ]
+        if ev == "tts_text":
+            out = [] if self._resp is not None else self._start_response()
+            text = (e.get("text") or "").strip()
+            if text:
+                delta = (" " if self._resp["transcript"] else "") + text
+                self._resp["transcript"] += delta
+                out.append(self._ev("response.output_audio_transcript.delta", response_id=self._resp["id"],
+                                    item_id=self._resp["item"], output_index=0, content_index=0, delta=delta))
+            return out
+        if ev == "reply_end":
+            self._reply_done = True
+            return self._finish_response("completed") if e.get("muted") else []
+        if ev == "bot_stopped" and self._resp is not None and self._reply_done:
+            return self._finish_response("completed")
+        if ev == "reply_cancelled":
+            return self._finish_response("cancelled")
+        if ev == "agent_error":
+            return [self._ev("error", error={"type": "server_error", "message": e.get("error", "agent error")})]
+        return []
+
+    # ---- client -> server ----------------------------------------------------------------
+    async def deserialize(self, data: str | bytes) -> Frame | None:
+        if isinstance(data, bytes):
+            return None
+        try:
+            msg = json.loads(data)
+        except (json.JSONDecodeError, TypeError):
+            await self._send(self._ev("error", error={"type": "invalid_request_error", "message": "invalid JSON"}))
+            return None
+        kind = msg.get("type") if isinstance(msg, dict) else None
+        if kind == "input_audio_buffer.append":
+            try:
+                pcm = base64.b64decode(msg.get("audio") or "")
+            except (ValueError, TypeError):
+                return None
+            pcm = pcm[: len(pcm) // 2 * 2]
+            self._audio_ms += len(pcm) // 2 * 1000 // WIRE_RATE
+            audio = await self._resampler.resample(pcm, WIRE_RATE, PIPELINE_IN_RATE)
+            return InputAudioRawFrame(audio=audio, sample_rate=PIPELINE_IN_RATE, num_channels=1)
+        if kind == "session.update":
+            s = msg.get("session") or {}
+            if isinstance(s.get("instructions"), str):
+                self.session["instructions"] = s["instructions"]
+            voice = (((s.get("audio") or {}).get("output") or {}).get("voice")) or s.get("voice")
+            frame = None
+            if isinstance(voice, str) and "|" in voice:
+                self.session["audio"]["output"]["voice"] = voice
+                frame = InputTransportMessageFrame(message={"type": "set_voice", "voice": voice})
+            if self._on_session is not None:
+                self._on_session(self.session)
+            await self._send(self._ev("session.updated", session=self.session))
+            return frame
+        if kind == "input_audio_buffer.clear":
+            await self._send(self._ev("input_audio_buffer.cleared"))
+        elif kind == "conversation.item.truncate":
+            await self._send(self._ev("conversation.item.truncated", item_id=msg.get("item_id"),
+                                        content_index=msg.get("content_index", 0),
+                                        audio_end_ms=msg.get("audio_end_ms", 0)))
+        elif kind in ("input_audio_buffer.commit", "response.cancel", "response.create"):
+            pass  # turns are decided by our VAD + Smart Turn; barge-in is detected server side
+        elif kind == "conversation.item.create":
+            await self._send(self._ev("error", error={
+                "type": "invalid_request_error", "code": "unsupported",
+                "message": "text items are not supported yet; speak instead"}))
+        return None

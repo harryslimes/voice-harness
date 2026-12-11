@@ -274,6 +274,26 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         kind = kind if kind == "audition" and agent_kind != "fake" else agent_kind
         await run_session(websocket, kind, cfg, model=model, voice=voice)
 
+    @app.websocket("/v1/realtime")
+    async def realtime_ws(websocket: WebSocket):
+        """OpenAI-Realtime-compatible voice session (web/realtime.py). Auth, when
+        VH_SPEECH_API_KEY is set: an Authorization bearer header, or the
+        ``openai-insecure-api-key.<key>`` subprotocol browsers use."""
+        key = os.environ.get("VH_SPEECH_API_KEY", "").strip()
+        protocols = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+        if key:
+            bearer = websocket.headers.get("authorization", "") == f"Bearer {key}"
+            if not (bearer or f"openai-insecure-api-key.{key}" in protocols):
+                await websocket.close(code=1008)
+                return
+        await websocket.accept(subprotocol="realtime" if "realtime" in protocols else None)
+        q = websocket.query_params
+        model = (q.get("model") or "").strip()[:200] or None
+        voice = (q.get("voice") or "").strip()[:200] or None
+        kind = agent_kind if agent_kind != "audition" else "openai"
+        await run_session(websocket, kind, cfg, model=model, voice=voice,
+                          realtime={"beta": q.get("compat") == "beta"})
+
     return app
 
 
@@ -284,12 +304,20 @@ async def run_session(
     *,
     model: str | None = None,
     voice: str | None = None,
+    realtime: dict | None = None,
 ) -> None:
+    """One voice session. ``realtime`` ({"beta": bool}) speaks the OpenAI Realtime
+    protocol (web/realtime.py) instead of the browser client's."""
     trace_path = TRACE_DIR / f"session-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     worker: PipelineWorker | None = None
+    client_events = CLIENT_EVENTS
+    if realtime is not None:
+        from voice_harness.web.realtime import REALTIME_EVENTS
+
+        client_events = REALTIME_EVENTS
 
     def echo(event: dict) -> None:
-        if worker is not None and event["ev"] in CLIENT_EVENTS:
+        if worker is not None and event["ev"] in client_events:
             msg = OutputTransportMessageUrgentFrame(message={"type": "trace", "event": event})
             asyncio.get_running_loop().create_task(worker.queue_frame(msg))
 
@@ -297,10 +325,30 @@ async def run_session(
     tracker = TurnStateTracker(trace)
     # The bot audio exactly as sent to the browser, next to the trace (VH_RECORD_AUDIO=0 to stop).
     record = trace_path.with_suffix(".wav") if os.environ.get("VH_RECORD_AUDIO", "1") == "1" else None
-    serializer = HarnessSerializer(
-        record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
-    )
     agent = make_agent(agent_kind, model, cfg)
+    if realtime is None:
+        serializer = HarnessSerializer(
+            record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
+        )
+    else:
+        from voice_harness.web.realtime import RealtimeSerializer
+
+        base_prompt = getattr(agent, "system_prompt", None)
+
+        def on_session(session: dict) -> None:
+            extra = (session.get("instructions") or "").strip()
+            if base_prompt is not None:
+                agent.system_prompt = base_prompt + (f"\n\n{extra}" if extra else "")
+                trace.emit("realtime_session", instructions_chars=len(extra))
+
+        serializer = RealtimeSerializer(
+            model=getattr(agent, "model", None) or agent_kind,
+            voice=voice or cfg.tts_default,
+            send=websocket.send_text,
+            beta=bool(realtime.get("beta")),
+            on_session=on_session,
+        )
+        await websocket.send_text(serializer.session_created())
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
@@ -352,7 +400,8 @@ async def run_session(
     finally:
         trace.emit("session_end")
         trace.close()
-        serializer.close()
+        if hasattr(serializer, "close"):
+            serializer.close()
         close = getattr(agent, "close", None)
         if close is not None:
             await close()
