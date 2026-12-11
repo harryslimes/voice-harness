@@ -118,7 +118,8 @@ class HttpTTSService(TTSService):
 
     async def _run_voxcpm(self, backend: TTSBackend, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         """Stream PCM16 from VoxCPM's /tts_stream as it is generated."""
-        body = {"text": text, "cfg_value": 2.0, "inference_timesteps": 10, "prefill_chunks": 3}
+        body = {"text": text, "voice_id": self._voice, "cfg_value": 2.0, "inference_timesteps": 10,
+                "prefill_chunks": 3}
         t0 = time.perf_counter()
         first_ms: float | None = None
         total = 0
@@ -170,9 +171,18 @@ async def list_voices(backends: dict[str, TTSBackend]) -> list[dict]:
                     ok = h.status_code == 200 and h.json().get("ok")
                 except (httpx.HTTPError, ValueError):
                     ok = False
-                if ok:
-                    out.append({"id": f"{b.name}|{b.default_voice}", "backend": b.name,
-                                "description": b.label or b.default_voice})
+                if not ok:
+                    continue
+                try:  # VoxCPM2 server lists its voices; the VoxCPM 1.5 LAN server has one fixed voice
+                    r = await c.get(f"{b.url.rstrip('/')}/voices")
+                    listed = r.json().get("voices", []) if r.status_code == 200 else []
+                except (httpx.HTTPError, ValueError):
+                    listed = []
+                if not listed:
+                    listed = [{"id": b.default_voice, "description": b.label or b.default_voice}]
+                for v in listed:
+                    out.append({"id": f"{b.name}|{v['id']}", "backend": b.name,
+                                "description": v.get("description", v["id"])})
                 continue
             try:
                 r = await c.get(f"{b.url.rstrip('/')}/voices")

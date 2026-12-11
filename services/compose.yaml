@@ -61,5 +61,24 @@ services:
       retries: 40
       start_period: 600s
 
+  voxcpm2:
+    build: ./voxcpm2
+    image: voice-harness/voxcpm2-tts:local
+    gpus: all
+    environment:
+      LISTEN_PORT: "4227"
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${VOXCPM2_PORT:-4227}:4227"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+      - ../voices:/voices:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4227/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 900s
+
 volumes:
   hf-cache:

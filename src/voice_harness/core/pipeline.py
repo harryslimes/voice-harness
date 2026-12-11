@@ -36,6 +36,7 @@ class VoiceConfig:
         default_factory=lambda: {
             "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2),
             "omnivoice": TTSBackend("omnivoice", "http://127.0.0.1:4226", "auto", speed=1.0),
+            "voxcpm2": TTSBackend("voxcpm2", "http://127.0.0.1:4227", "clone:her", kind="voxcpm"),
             "voxcpm": TTSBackend("voxcpm", "http://127.0.0.1:8999", "her", kind="voxcpm",
                                  label="Cloned: her (VoxCPM 1.5)"),
         }
