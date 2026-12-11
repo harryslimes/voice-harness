@@ -39,6 +39,7 @@ from voice_harness.debug.trace import Trace
 from voice_harness.web.serializer import HarnessSerializer
 
 STATIC = Path(__file__).parent / "web" / "static"
+SAMPLES = Path(os.environ.get("VH_SAMPLES_DIR", "samples"))
 TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
 
 # Trace events forwarded to the browser (the rest stay in the file).
@@ -92,6 +93,42 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
         if default and default not in found:
             found = [default, *found]
         return {"models": found, "default": default}
+
+    @app.get("/samples")
+    async def samples_page():
+        """Side-by-side listening page for scripts/voice_samples.py output."""
+        import html
+        import json
+
+        from fastapi.responses import HTMLResponse
+
+        idx_path = SAMPLES / "index.json"
+        if not idx_path.exists():
+            return HTMLResponse("<p>No samples yet: run scripts/voice_samples.py</p>")
+        idx = json.loads(idx_path.read_text())
+        texts = idx["texts"]
+        rows = []
+        for c in idx["configs"]:
+            files = sorted((SAMPLES / c["key"]).glob("*.wav"))
+            cells = "".join(
+                f'<td><audio controls preload="none" src="/samples/files/{c["key"]}/{f.name}"></audio></td>'
+                for f in files
+            )
+            ms = f'{c["ms"]} ms' if c.get("ms") else ""
+            rows.append(f"<tr><th>{html.escape(c['label'])}<small>{ms}</small></th>{cells}</tr>")
+        head = "".join(f"<th>{html.escape(t)}</th>" for t in texts)
+        return HTMLResponse(f"""<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1"><title>Voice samples</title>
+<style>body{{font:14px system-ui,sans-serif;margin:0;padding:16px;background:#f6f6f4;color:#1d1d1b}}
+@media(prefers-color-scheme:dark){{body{{background:#141414;color:#ecece8}}}}
+.wrap{{overflow-x:auto}}table{{border-collapse:collapse}}th,td{{padding:8px;border-bottom:1px solid #8884;
+text-align:left;vertical-align:middle}}thead th{{font-weight:500;font-size:12px;max-width:260px}}
+tbody th{{white-space:nowrap}}small{{display:block;opacity:.6;font-weight:400}}audio{{width:220px}}</style>
+<h1 style="font-size:17px">Voice samples</h1><p>Same sentences under each setting. Times are per sentence.</p>
+<div class=wrap><table><thead><tr><th></th>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>""")
+
+    if SAMPLES.exists():
+        app.mount("/samples/files", StaticFiles(directory=SAMPLES), name="samples")
 
     @app.get("/api/voices")
     async def voices():
