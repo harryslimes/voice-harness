@@ -1,0 +1,27 @@
+[project]
+name = "voice-harness"
+version = "0.1.0"
+description = "Hands-free voice layer for any agent: turn detection, continuation, barge-in, local STT/TTS, and a turn state machine with a trace/replay debug kit."
+readme = "README.md"
+authors = [{ name = "John Colbourne" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "pipecat-ai[local-smart-turn-v3,silero,websocket]==1.18.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+
+[build-system]
+requires = ["uv_build>=0.10.0,<0.11.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

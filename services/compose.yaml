@@ -1,0 +1,44 @@
+# Local model services for voice-harness. Run via scripts/services.sh.
+name: voice-harness
+
+services:
+  stt:
+    build: ./stt
+    image: voice-harness/parakeet-stt:local
+    environment:
+      LISTEN_PORT: "4224"
+      PARAKEET_ONNX_MODEL: ${PARAKEET_ONNX_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+      PARAKEET_QUANTIZATION: ${PARAKEET_QUANTIZATION:-}
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${STT_PORT:-4224}:4224"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4224/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 300s
+
+  tts:
+    build: ./tts
+    image: voice-harness/kokoro-tts:local
+    gpus: all
+    environment:
+      LISTEN_PORT: "4225"
+      KOKORO_DEVICE: ${KOKORO_DEVICE:-}
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${TTS_PORT:-4225}:4225"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4225/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 300s
+
+volumes:
+  hf-cache:

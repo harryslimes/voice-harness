@@ -1,3 +1,18 @@
+# Private Muse reference code — never commit
 reference/
+
+# Python
 __pycache__/
+*.py[cod]
 .venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Runtime output
+traces/
+*.jsonl
+!tests/fixtures/**/*.jsonl
+.env
