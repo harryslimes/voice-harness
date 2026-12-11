@@ -120,7 +120,27 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
             groups.setdefault(c.get("model", "Other"), []).append(
                 f"<tr><th>{html.escape(c['label'])}<small>{ms}</small></th>{cells}</tr>"
             )
-        sections = "".join(
+        recordings = []
+        for wav in sorted(TRACE_DIR.glob("session-*.wav"), reverse=True)[:12]:
+            voice = ""
+            jl = wav.with_suffix(".jsonl")
+            if jl.exists():
+                with jl.open() as fh:
+                    first = json.loads(fh.readline() or "{}")
+                voice = first.get("voice") or ""
+            when = wav.stem.removeprefix("session-")
+            when = f"{when[9:11]}:{when[11:13]}:{when[13:15]}, {when[6:8]}/{when[4:6]}"
+            recordings.append(
+                f"<tr><th>{html.escape(voice)}<small>session {when}</small></th>"
+                f'<td><audio controls preload="none" src="/recordings/{wav.name}"></audio></td></tr>'
+            )
+        live = (
+            "<details open><summary>Live session recordings <span>exactly what the server sent "
+            f"your browser, newest first</span></summary><div class=wrap><table><tbody>"
+            f"{''.join(recordings)}</tbody></table></div></details>"
+            if recordings else ""
+        )
+        sections = live + "".join(
             f"<details open><summary>{html.escape(model)} <span>{len(rows)}</span></summary>"
             f'<div class=wrap><table><thead><tr><th></th>{head}</tr></thead>'
             f"<tbody>{''.join(rows)}</tbody></table></div></details>"
@@ -149,6 +169,18 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
 
     if SAMPLES.exists():
         app.mount("/samples/files", StaticFiles(directory=SAMPLES), name="samples")
+
+    @app.get("/recordings/{name}")
+    async def recording(name: str):
+        """A live session's outbound audio (see HarnessSerializer record)."""
+        from fastapi import HTTPException
+        from fastapi.responses import FileResponse
+
+        path = TRACE_DIR / name
+        if not (name.startswith("session-") and name.endswith(".wav")) or path.parent != TRACE_DIR \
+                or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, media_type="audio/wav")
 
     @app.get("/api/voices")
     async def voices():
@@ -185,6 +217,11 @@ async def run_session(
 
     trace = Trace(trace_path, echo=echo)
     tracker = TurnStateTracker(trace)
+    # The bot audio exactly as sent to the browser, next to the trace (VH_RECORD_AUDIO=0 to stop).
+    record = trace_path.with_suffix(".wav") if os.environ.get("VH_RECORD_AUDIO", "1") == "1" else None
+    serializer = HarnessSerializer(
+        record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
+    )
     agent = make_agent(agent_kind, model)
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
@@ -195,7 +232,7 @@ async def run_session(
             audio_out_enabled=True,
             audio_out_sample_rate=24000,
             audio_out_channels=1,
-            serializer=HarnessSerializer(),
+            serializer=serializer,
         ),
     )
     pipeline = build_pipeline(
@@ -233,6 +270,7 @@ async def run_session(
     finally:
         trace.emit("session_end")
         trace.close()
+        serializer.close()
         close = getattr(agent, "close", None)
         if close is not None:
             await close()
