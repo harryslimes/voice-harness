@@ -39,6 +39,7 @@ DESIGNS = {
 }
 
 _model = None
+_ready = False  # model loaded, clones encoded and warmed up
 _prompts: dict[str, object] = {}
 _lock = threading.Lock()
 
@@ -60,7 +61,7 @@ def _load_clones() -> None:
 
 
 def _load() -> None:
-    global _model
+    global _model, _ready
     from omnivoice import OmniVoice
 
     print(f"Loading {MODEL} (revision={REVISION}, num_step={NUM_STEP})", flush=True)
@@ -72,6 +73,7 @@ def _load() -> None:
         _model = model
         _load_clones()
         _generate("Ready.", "auto", 1.0)  # warm up kernels
+        _ready = True
     print(f"OmniVoice ready; voices: {sorted(_prompts) + sorted(DESIGNS) + ['auto']}", flush=True)
 
 
@@ -84,6 +86,8 @@ def _generate(text: str, voice: str, speed: float) -> tuple[np.ndarray, float]:
         kwargs["voice_clone_prompt"] = _prompts[voice]
     elif voice.startswith("design:"):
         kwargs["instruct"] = voice.removeprefix("design:").strip()
+    elif voice != "auto":
+        raise KeyError(f"unknown voice {voice!r}")
     t0 = time.perf_counter()
     audio = _model.generate(**kwargs)[0]
     return np.asarray(audio, dtype=np.float32).reshape(-1), (time.perf_counter() - t0) * 1000
@@ -105,7 +109,7 @@ app = FastAPI(title="voice-harness OmniVoice TTS", lifespan=lifespan)
 
 @app.get("/health")
 async def health():
-    if _model is None:
+    if not _ready:
         return JSONResponse({"status": "loading"}, status_code=503)
     return {"status": "ok", "num_step": NUM_STEP}
 
@@ -120,7 +124,7 @@ async def voices():
 
 @app.post("/synthesize")
 async def synthesize(request: Request):
-    if _model is None:
+    if not _ready:
         return JSONResponse({"error": "model loading"}, status_code=503)
     body = await request.json()
     text = str(body.get("text", "")).strip()
@@ -130,6 +134,8 @@ async def synthesize(request: Request):
     speed = float(body.get("speed", 1.0))
     try:
         audio, infer_ms = await run_in_threadpool(_synthesize, text, voice, speed)
+    except KeyError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:  # noqa: BLE001 - report any synthesis failure as a 500
         return JSONResponse({"error": f"generation failed: {e}"}, status_code=500)
     pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
