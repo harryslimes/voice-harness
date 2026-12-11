@@ -45,10 +45,12 @@ def plan() -> list[tuple]:
         ("clone:her@32", "Cloned her · 32 steps"),
         ("clone:her_full", "Cloned her_full (15 s clip) · 16 steps"),
         ("clone:her_full@32", "Cloned her_full (15 s clip) · 32 steps"),
-        ("clone:her_enh", "Cloned her, restored clip (resemble-enhance) · 16 steps"),
+        ("clone:her_enh", "Cloned her, restored clip (resemble-enhance, λ 0.9) · 16 steps"),
         ("clone:her_enh@32", "Cloned her, restored clip (resemble-enhance) · 32 steps"),
         ("clone:her_sr", "Cloned her, upscaled clip (AudioSR) · 16 steps"),
         ("clone:her_sr@32", "Cloned her, upscaled clip (AudioSR) · 32 steps"),
+        ("clone:her_soft", "Cloned her, gently restored clip (resemble-enhance, λ 0.5) · 16 steps"),
+        ("clone:her_dnsr", "Cloned her, denoised + upscaled clip (resemble denoise → AudioSR) · 16 steps"),
         ("design:female, american accent", "Designed · female, American"),
         ("design:female, low pitch, british accent", "Designed · female, low, British"),
         ("design:male, american accent", "Designed · male, American"),
@@ -62,6 +64,8 @@ def plan() -> list[tuple]:
         ("clone:her_full", "Cloned her_full (15 s clip)"),
         ("clone:her_enh", "Cloned her, restored clip (resemble-enhance)"),
         ("clone:her_sr", "Cloned her, upscaled clip (AudioSR)"),
+        ("clone:her_soft", "Cloned her, gently restored clip (resemble-enhance, λ 0.5)"),
+        ("clone:her_dnsr", "Cloned her, denoised + upscaled clip (resemble denoise → AudioSR)"),
         ("default", "Default voice"),
         ("design:A young woman, warm, gentle and expressive voice", "Designed · young woman, warm"),
         ("design:A woman in her thirties, calm, clear and friendly voice", "Designed · woman, calm"),
@@ -107,7 +111,9 @@ def reference_entries() -> list[dict]:
     out = []
     labels = {"her": "her.wav (original)", "her_full": "her_full.wav (original, 15 s)",
               "her_enh": "her_enh.wav (her.wav restored with resemble-enhance)",
-              "her_sr": "her_sr.wav (her.wav upscaled with AudioSR)"}
+              "her_sr": "her_sr.wav (her.wav upscaled with AudioSR)",
+              "her_soft": "her_soft.wav (her.wav gently restored, resemble-enhance λ 0.5)",
+              "her_dnsr": "her_dnsr.wav (her.wav denoised, then upscaled with AudioSR)"}
     for name, desc in labels.items():
         src = VOICES / f"{name}.wav"
         if not src.exists():
