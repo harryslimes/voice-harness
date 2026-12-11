@@ -183,7 +183,7 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
             f"<td>{f'{v.mean:.1f} / 5 ({v.ratings})' if v.ratings else ''}</td>"
             f"<td>{f'{v.ab_wins}–{v.ab_losses}' if v.ab_wins or v.ab_losses else ''}</td>"
             f"<td>{v.elo if v.elo is not None else ''}</td>"
-            f"<td>{html.escape('; '.join(v.notes))}</td></tr>"
+            f"<td class=notes>{html.escape('; '.join(v.notes))}</td></tr>"
             for v in summ
         )
         feedback = (
@@ -204,7 +204,7 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 @media(prefers-color-scheme:dark){{body{{background:#141414;color:#ecece8}}}}
 .wrap{{overflow-x:auto}}table{{border-collapse:collapse}}th,td{{padding:8px;border-bottom:1px solid #8884;
 text-align:left;vertical-align:middle}}thead th{{font-weight:500;font-size:12px;max-width:260px}}
-tbody th{{white-space:nowrap}}small{{display:block;opacity:.6;font-weight:400}}audio{{width:220px}}
+tbody th{{white-space:nowrap}}td.notes{{min-width:220px;max-width:420px;white-space:normal;overflow-wrap:anywhere}}small{{display:block;opacity:.6;font-weight:400}}audio{{width:220px}}
 details{{margin:12px 0;border:1px solid #8884;border-radius:8px;padding:4px 12px}}
 summary{{cursor:pointer;font-weight:600;font-size:15px;padding:8px 0}}
 summary span{{font-weight:400;opacity:.6;font-size:12px;margin-left:6px}}

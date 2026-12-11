@@ -251,7 +251,7 @@ async function loadVoices() {
   }
   for (const [backend, vs] of groups) {
     const og = document.createElement("optgroup");
-    og.label = { omnivoice: "OmniVoice", kokoro: "Kokoro", voxcpm: "VoxCPM 1.5", voxcpm2: "VoxCPM2", breeze: "Breeze TTS 2" }[backend] || backend;
+    og.label = { omnivoice: "OmniVoice", kokoro: "Kokoro", voxcpm: "VoxCPM 1.5", voxcpm2: "VoxCPM2", breeze: "Breeze TTS 2 (4-bit)", breeze16: "Breeze TTS 2 (bf16)" }[backend] || backend;
     for (const v of vs) og.appendChild(new Option(v.description, v.id));
     sel.appendChild(og);
   }

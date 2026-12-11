@@ -32,7 +32,8 @@ from voice_harness.bridges.feedback import FeedbackStore
 from voice_harness.bridges.openai_compat import OpenAICompatAgent, _delta_text
 
 MODEL_NAMES = {"kokoro": "Kokoro", "omnivoice": "OmniVoice", "voxcpm2": "VoxCPM2",
-               "voxcpm": "VoxCPM 1.5", "breeze": "Breeze"}
+               "voxcpm": "VoxCPM 1.5", "breeze": "Breeze 4-bit",
+               "breeze16": "Breeze bf16"}
 
 AUDITION_PROMPT = """\
 You are running a voice audition with the user, by voice. Everything you write is read aloud \
@@ -56,6 +57,12 @@ and never say the same introduction twice.
 - When the user gives an opinion about the voice they just heard, write a rate marker for that \
 voice (only then: never before they have said what they think). Acknowledge it briefly in the \
 current voice, then put the next voice's marker and try it, all in the same reply.
+- Rate a voice once, when the user gives their opinion of it. A question, a request (a longer \
+read, say) or a remark about something else is not a new verdict: don't write another rate \
+marker for it.
+- Breeze 4-bit and Breeze bf16 are the same Breeze TTS 2 model: bf16 is the full-precision \
+weights, 4-bit a quantised copy that runs about twice as fast; bf16 may start each sentence a \
+little later. If asked which one is playing, the model name in the list says.
 - Choose wisely: use the feedback below. Stop offering voices and whole models the user has rated \
 badly or keeps criticising; try more voices like the ones they liked (same model, same clip, step \
 variants such as ID@32 for OmniVoice clones). Don't repeat a voice they've already judged unless \
@@ -88,7 +95,7 @@ MAX_MARKER = 300  # an unclosed "{{" longer than this is just text
 
 # Models the audition offers (VH_AUDITION_MODELS, comma-separated backend names). The
 # VoxCPM models are left out by default: the user judged them not good enough.
-AUDITION_MODELS = tuple(m.strip() for m in os.getenv("VH_AUDITION_MODELS", "omnivoice,breeze").split(",")
+AUDITION_MODELS = tuple(m.strip() for m in os.getenv("VH_AUDITION_MODELS", "omnivoice,breeze,breeze16").split(",")
                         if m.strip())
 
 
@@ -271,6 +278,11 @@ class AuditionAgent(OpenAICompatAgent):
                     raise ValueError(f"unknown voice {vid!r}")
                 digits = re.sub(r"\D", "", rest[0]) if rest else ""
                 rating = int(digits[0]) if digits else None
+                mine = [r for r in self.store.data["ratings"] if r.get("session") == self.session]
+                if mine and mine[-1]["voice"] == vid and mine[-1]["rating"] == rating:
+                    # the same verdict again (the model re-rates on an unrelated turn): keep one
+                    self.events.append({"marker": "rate", "voice": vid, "rating": rating, "duplicate": True})
+                    return None
                 self.store.rate(vid, rating, "|".join(rest[1:]), self.session)
                 self.events.append({"marker": "rate", "voice": vid, "rating": rating})
                 return None

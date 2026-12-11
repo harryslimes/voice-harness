@@ -35,6 +35,7 @@ sys.path.insert(0, "/opt/breeze")
 MODEL = os.getenv("BREEZE_MODEL", "BreezeBlue/Breeze-TTS-2")
 INT4 = os.getenv("BREEZE_INT4", "mesmertech/Breeze-TTS-2-int4-hqq-g64")
 VOICES_DIR = Path(os.getenv("BREEZE_VOICES", "/voices"))
+VARIANT = "4-bit" if INT4 else "bf16"
 
 _rt = None
 _tok = _model = _codec = None
@@ -117,12 +118,12 @@ app = FastAPI(title="voice-harness Breeze TTS 2", lifespan=lifespan)
 async def health():
     if not _ready:
         return JSONResponse({"ok": False}, status_code=503)
-    return {"ok": True, "sample_rate": _rate, "model": MODEL, "int4": INT4 or None}
+    return {"ok": True, "sample_rate": _rate, "model": MODEL, "int4": INT4 or None, "variant": VARIANT}
 
 
 @app.get("/voices")
 async def voices():
-    return {"voices": [{"id": k, "description": f"Cloned: {k.removeprefix('clone:')} (Breeze TTS 2)", "kind": "clone"}
+    return {"voices": [{"id": k, "description": f"Cloned: {k.removeprefix('clone:')} (Breeze TTS 2, {VARIANT})", "kind": "clone"}
                        for k in _clips()]}
 
 

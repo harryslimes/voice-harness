@@ -142,3 +142,14 @@ async def test_default_models_leave_out_voxcpm(tmp_path):
     voices_part = (await a.system()).split("Voices (")[1]
     assert "omnivoice|clone:samantha_02 |" in voices_part and "voxcpm2|" not in voices_part
     assert not a.known("voxcpm2|clone:her") and a.known("omnivoice|clone:samantha_02@32")
+
+
+async def test_same_rating_twice_is_recorded_once(tmp_path):
+    s = Server([["{{rate:omnivoice|clone:samantha_02|4|warm}}Shortlisted."],
+                ["{{rate:omnivoice|clone:samantha_02|4|warm}}It's the 4-bit one."]])
+    a = agent(s, tmp_path)
+    for turn in (1, 2):
+        await a.send_user_turn("it's good" if turn == 1 else "which quant was that?", turn)
+        await run(a, turn)
+    assert len(FeedbackStore(tmp_path / "fb.json").data["ratings"]) == 1
+    assert a.events[-1].get("duplicate")

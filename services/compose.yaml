@@ -104,6 +104,26 @@ services:
       retries: 40
       start_period: 600s
 
+  breeze-bf16:
+    image: voice-harness/breeze-tts:local
+    gpus: all
+    ipc: host
+    environment:
+      LISTEN_PORT: "4229"
+      BREEZE_INT4: ""  # full bf16 weights: 1.08x real time on GB10, so the client buffers a little
+    ports:
+      - "${VH_BIND_IP:-127.0.0.1}:${BREEZE_BF16_PORT:-4229}:4229"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+      - ../voices:/voices:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4229/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 600s
+
 volumes:
   hf-cache:
   flashinfer-cache:
