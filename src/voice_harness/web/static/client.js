@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const OUT_RATE = 24000;
 
 let ws = null, micCtx = null, micStream = null, worklet = null;
-let playCtx = null, playDest = null, nextPlay = 0, sources = [];
+let playCtx = null, nextPlay = 0, sources = [];
 const traceLines = [];
 // Cut-off replies: show what was heard once the interruption is confirmed, or
 // the full reply if it turns out to be noise. reply_end can arrive either side.
@@ -72,20 +72,23 @@ function onTrace(e) {
   if (e.ev === "agent_error") addBubble("agent", `Agent error: ${e.error}`, "error");
 }
 
-// -- playback: Web Audio -> MediaStream -> <audio>, so browser echo
-// cancellation sees the reply audio as a playback reference.
+// -- playback: straight to the Web Audio destination at the device's native
+// rate (WebAudio resamples the 24 kHz buffers). Routing through a MediaStream
+// and an <audio> element made Chrome's real-time renderer speed up / slow down
+// playback to manage its buffer, which shifted the pitch. Chunks arrive in
+// real time (40 ms every 40 ms), so keep a jitter buffer: start LEAD_S ahead,
+// and after an underrun re-buffer instead of playing fragments.
+const LEAD_S = 0.15;
+
 function ensurePlayback() {
   if (playCtx) return;
-  playCtx = new AudioContext({ sampleRate: OUT_RATE });
-  playDest = playCtx.createMediaStreamDestination();
-  const el = $("player");
-  el.srcObject = playDest.stream;
-  el.play().catch(() => {});
+  playCtx = new AudioContext({ latencyHint: "interactive" });
   nextPlay = 0;
 }
 
 function playPcm(buf) {
   ensurePlayback();
+  if (playCtx.state === "suspended") playCtx.resume();
   const i16 = new Int16Array(buf);
   const f32 = new Float32Array(i16.length);
   for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
@@ -93,8 +96,9 @@ function playPcm(buf) {
   ab.getChannelData(0).set(f32);
   const src = playCtx.createBufferSource();
   src.buffer = ab;
-  src.connect(playDest);
-  const start = Math.max(playCtx.currentTime + 0.02, nextPlay);
+  src.connect(playCtx.destination);
+  const now = playCtx.currentTime;
+  const start = nextPlay < now + 0.005 ? now + LEAD_S : nextPlay; // underrun or first chunk: re-buffer
   src.start(start);
   nextPlay = start + ab.duration;
   sources.push(src);
