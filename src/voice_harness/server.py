@@ -104,7 +104,9 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 
         idx_path = SAMPLES / "index.json"
         if not idx_path.exists():
-            return HTMLResponse("<p>No samples yet: run scripts/voice_samples.py</p>")
+            return HTMLResponse(
+                '<p><a href="/">Live</a></p><p>No samples yet: run scripts/http_samples.py</p>'
+            )
         idx = json.loads(idx_path.read_text())
         texts = idx["texts"]
         head = "".join(f"<th>{html.escape(t)}</th>" for t in texts)
@@ -156,8 +158,14 @@ tbody th{{white-space:nowrap}}small{{display:block;opacity:.6;font-weight:400}}a
 details{{margin:12px 0;border:1px solid #8884;border-radius:8px;padding:4px 12px}}
 summary{{cursor:pointer;font-weight:600;font-size:15px;padding:8px 0}}
 summary span{{font-weight:400;opacity:.6;font-size:12px;margin-left:6px}}
-.bar button{{font:inherit;margin-right:8px}}</style>
-<h1 style="font-size:17px">Voice samples</h1>
+.bar button{{font:inherit;margin-right:8px}}
+header{{display:flex;align-items:center;gap:14px;flex-wrap:wrap}}h1{{font-size:17px;margin:0}}
+.tabs{{display:inline-flex;gap:2px;padding:3px;border:1px solid #8884;border-radius:10px}}
+.tabs a{{padding:5px 12px;border-radius:7px;color:inherit;opacity:.7;text-decoration:none;font-size:13px;font-weight:600}}
+.tabs a:hover{{opacity:1}}.tabs a[aria-current=page]{{background:#2457d6;color:#fff;opacity:1}}
+@media(prefers-color-scheme:dark){{.tabs a[aria-current=page]{{background:#7aa2ff;color:#141414}}}}</style>
+<header><h1>Voice samples</h1><nav class=tabs aria-label=Pages><a href="/">Live</a>
+<a href="/samples" aria-current=page>Samples</a></nav></header>
 <p>Same sentences under each model and voice. Each row is labelled with the model it came from;
 times are generation time per sentence.</p>
 <p class=bar><button onclick="document.querySelectorAll('details').forEach(d=>d.open=true)">Expand all</button>

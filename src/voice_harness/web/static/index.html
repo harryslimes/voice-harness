@@ -29,6 +29,10 @@
   #status { color: var(--muted); font-size: 13px; }
   #status.ok { color: var(--ok); } #status.error { color: var(--hot); }
   .spacer { flex: 1; }
+  .tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .tabs a { padding: 5px 12px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 600; }
+  .tabs a:hover { color: var(--ink); }
+  .tabs a[aria-current="page"] { background: var(--accent); color: var(--panel); }
   button { font: inherit; padding: 9px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
            color: var(--ink); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
@@ -62,6 +66,7 @@
 <main>
   <header>
     <h1>voice-harness</h1>
+    <nav class="tabs" aria-label="Pages"><a href="/" aria-current="page">Live</a><a href="/samples">Samples</a></nav>
     <span id="state">IDLE</span>
     <span id="status">press Start, then just talk</span>
     <span class="spacer"></span>
