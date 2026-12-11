@@ -172,6 +172,13 @@ Optional voice backends (all selectable in the page's Voice dropdown):
 | Breeze TTS 2 | `services/breeze`, :4228 | 3.5B, 24 kHz, streaming, cloning with transcript; int4 decoder (`BREEZE_INT4=` empty for bf16): 0.44x real time, first audio ~0.19 s, 7.2 GiB. Weights and outputs research / non-commercial only |
 | VoxCPM 1.5 | `scripts/voxcpm.sh`, :8999 | runs a VoxCPM checkout's LAN server (`VOXCPM_DIR` in `local.env`); real time on GB10 |
 
+Other tools can speak with these voices through an OpenAI-compatible
+`POST /v1/audio/speech` on the voice server (`{"input", "voice", "response_format":
+"pcm"|"wav"}`; 16-bit mono 24 kHz, streamed for Breeze/VoxCPM; voice ids from
+`GET /v1/audio/voices`; optional bearer key `VH_SPEECH_API_KEY`). For Hermes Talk:
+`TALK_VOICE_MODE=cascade TALK_CASCADE_TTS=openai TALK_CASCADE_OPENAI_BASE_URL=https://<host>:8770/v1`
+and the voice id as the voice.
+
 Add a cloned voice with `uv run python scripts/add_voice.py clip.wav NAME` (trims,
 transcribes, restarts OmniVoice; restart `voxcpm2` too to pick it up; Breeze reads clips per request). `voices/`
 is gitignored. `scripts/voice_samples.py` + `/samples` give a side-by-side
