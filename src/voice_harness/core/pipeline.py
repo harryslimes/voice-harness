@@ -1,0 +1,95 @@
+"""Assemble the voice pipeline.
+
+  transport.input -> TurnProcessor -> AgentBridgeProcessor -> LLMTextProcessor
+    -> TTS -> PlaybackObserver -> transport.output
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADParams
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.services.tts_service import TTSService
+
+from voice_harness.bridges.base import AgentBridge
+from voice_harness.core.agent import AgentBridgeProcessor
+from voice_harness.core.playback import PlaybackObserver
+from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS, make_text_processor
+from voice_harness.core.state import TurnStateTracker
+from voice_harness.core.stt import ParakeetSTT, STTClient
+from voice_harness.core.tts import KokoroHttpTTSService
+from voice_harness.core.turn import TurnParams, TurnProcessor
+from voice_harness.core.turn_analyzer import make_smart_turn
+
+
+@dataclass
+class VoiceConfig:
+    """Defaults follow Muse's tuned voice_config.json."""
+
+    stt_url: str = "http://127.0.0.1:4224"
+    tts_url: str = "http://127.0.0.1:4225"
+    tts_voice: str = "af_heart"
+    tts_speed: float = 1.2
+    vad: VADParams = field(
+        default_factory=lambda: VADParams(confidence=0.5, start_secs=0.2, stop_secs=0.2, min_volume=0.6)
+    )
+    smart_turn: SmartTurnParams = field(
+        default_factory=lambda: SmartTurnParams(stop_secs=1.0, pre_speech_ms=500)
+    )
+    turn: TurnParams = field(default_factory=TurnParams)
+
+
+@dataclass
+class Components:
+    stt: STTClient
+    tts: TTSService
+    vad: VADAnalyzer
+    turn_analyzer: BaseTurnAnalyzer
+
+
+def default_components(cfg: VoiceConfig) -> Components:
+    return Components(
+        stt=ParakeetSTT(cfg.stt_url),
+        tts=KokoroHttpTTSService(
+            url=cfg.tts_url,
+            voice=cfg.tts_voice,
+            speed=cfg.tts_speed,
+            skip_text_types=SKIP_TEXT_TYPES,
+            text_transforms=TTS_TEXT_TRANSFORMS,
+        ),
+        vad=SileroVADAnalyzer(params=cfg.vad),
+        turn_analyzer=make_smart_turn(cfg.smart_turn),
+    )
+
+
+def build_pipeline(
+    *,
+    transport_in: FrameProcessor,
+    transport_out: FrameProcessor,
+    bridge: AgentBridge,
+    tracker: TurnStateTracker,
+    components: Components,
+    turn_params: TurnParams | None = None,
+) -> Pipeline:
+    return Pipeline(
+        [
+            transport_in,
+            TurnProcessor(
+                tracker=tracker,
+                stt=components.stt,
+                vad=components.vad,
+                turn_analyzer=components.turn_analyzer,
+                params=turn_params,
+            ),
+            AgentBridgeProcessor(bridge=bridge, tracker=tracker),
+            make_text_processor(),
+            components.tts,
+            PlaybackObserver(tracker=tracker),
+            transport_out,
+        ]
+    )

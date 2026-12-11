@@ -1,0 +1,160 @@
+"""Core pipeline behaviour with hermetic fakes (no model servers)."""
+
+from __future__ import annotations
+
+from fakes import BurstSTT, ScriptedSmartTurn, run_session
+
+from voice_harness.bridges.fake import FakeAgent
+from voice_harness.core.state import State
+
+S = State
+SIMPLE_TURN = [
+    ("IDLE", "LISTENING", "vad_start"),
+    ("LISTENING", "PROCESSING_STT", "vad_stop"),
+    ("PROCESSING_STT", "PROCESSING_AGENT", "user_turn"),
+    ("PROCESSING_AGENT", "GENERATING", "first_text"),
+    ("GENERATING", "SPEAKING", "bot_started"),
+    ("SPEAKING", "IDLE", "reply_done"),
+]
+
+
+def sends(agent: FakeAgent) -> list[tuple]:
+    return [c for c in agent.calls if c[0] == "send"]
+
+
+async def test_simple_turn():
+    async def script(s):
+        await s.pause(0.3)
+        await s.say(1.0)
+        await s.until(lambda: len(s.trace.of("state")) >= 6)
+        await s.pause(0.3)
+
+    s = await run_session(script, agent=FakeAgent(reply=lambda t: "Hello there. How can I help?"))
+    assert s.trace.transitions() == SIMPLE_TURN
+    assert sends(s.agent) == [("send", 1, "one")]
+    assert s.tts.spoken == ["Hello there.", "How can I help?"]
+    assert not s.trace.of("state_ignored")
+
+
+async def test_mid_sentence_pause_is_one_turn():
+    # SmartTurn says "not finished" at the first pause; the user carries on.
+    async def script(s):
+        await s.say(0.8)
+        await s.pause(0.6)
+        await s.say(0.8)
+        await s.until(lambda: s.tracker.state is S.IDLE and s.agent.calls)
+        await s.pause(0.2)
+
+    s = await run_session(script, smart_turn=ScriptedSmartTurn([False]))
+    assert sends(s.agent) == [("send", 1, "one two")]
+    assert [e["complete"] for e in s.trace.of("smart_turn")] == [False, True]
+    assert ("PROCESSING_STT", "LISTENING", "vad_start") in s.trace.transitions()
+
+
+async def test_continuation_before_reply_audio():
+    # The agent is slow, so no reply audio has played when the user resumes.
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(S.PROCESSING_AGENT)
+        await s.pause(0.2)
+        await s.say(0.8)
+        await s.until(lambda: len(sends(s.agent)) == 2)
+        await s.until_state(S.IDLE)
+
+    s = await run_session(script, agent=FakeAgent(first_delay=1.5))
+    assert s.agent.calls[:3] == [("send", 1, "one"), ("cancel", 1), ("send", 1, "one two")]
+    assert ("PROCESSING_AGENT", "LISTENING", "continuation") in s.trace.transitions()
+    assert len(s.trace.of("continuation")) == 1 and not s.trace.of("barge_in")
+
+
+async def test_barge_in_confirmed_by_transcript():
+    long_reply = "This is a long answer. " * 6
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(S.SPEAKING)
+        await s.pause(0.3)
+        await s.say(0.8)
+        await s.until(lambda: len(sends(s.agent)) == 2)
+        await s.until_state(S.IDLE, timeout=20)
+
+    s = await run_session(script, agent=FakeAgent(reply=lambda t: long_reply if t == "one" else "Ok."))
+    tr = s.trace.transitions()
+    assert ("SPEAKING", "INTERRUPTED", "barge_in") in tr
+    assert ("INTERRUPTED", "LISTENING", "user_speaking") in tr
+    assert s.trace.of("interruption_confirmed")[0]["interrupted_turn"] == 1
+    interrupted = [c for c in s.agent.calls if c[0] == "interrupted"]
+    # ~0.5 s of a reply whose sentences take ~0.9 s each: only the first was heard
+    assert interrupted == [("interrupted", 1, "This is a long answer.")]
+    assert sends(s.agent)[1] == ("send", 2, "one")
+    assert not s.trace.of("continuation")
+
+
+async def test_empty_turn_returns_to_idle():
+    # Bug 1: a flush that yields no transcript used to leave the state stuck.
+    async def script(s):
+        await s.noise(0.3)  # long enough for VAD, too short to transcribe
+        await s.until(lambda: s.trace.of("stt_final"))
+        await s.pause(0.3)
+
+    s = await run_session(script)
+    assert s.trace.transitions()[-1] == ("PROCESSING_STT", "IDLE", "empty_turn")
+    assert s.trace.of("stt_final")[0]["filtered"] == "empty"
+    assert s.tracker.state is S.IDLE and not s.agent.calls
+
+
+async def test_resume_during_slow_flush():
+    # Bug 2: the whole-turn STT must not block the audio path. The user starts
+    # again while the first flush is in flight; that flush is discarded and the
+    # next one covers both segments.
+    # calls: 0 = interim of segment 1, 1 = first flush (slow), then fast
+    stt = BurstSTT(delay=lambda ms, n: 0.8 if n == 1 else 0.05)
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until(lambda: s.trace.of("turn_end"))
+        await s.say(0.8)
+        await s.until(lambda: s.agent.calls)
+        await s.until_state(S.IDLE)
+
+    s = await run_session(script, stt=stt)
+    finals = s.trace.of("stt_final")
+    assert finals[0].get("stale") is True
+    assert sends(s.agent) == [("send", 1, "one two")]
+
+
+async def test_late_interim_does_not_confirm_barge_in():
+    # Bug 3: a slow per-segment transcript from turn 1 lands after a barge-in
+    # that turns out to be noise. It must neither confirm the interruption nor
+    # feed the new turn.
+    # call 0 is the interim for turn 1's segment: make it land very late
+    stt = BurstSTT(delay=lambda ms, n: 2.5 if n == 0 else 0.05)
+    long_reply = "Here is a fairly long reply. " * 8
+
+    async def script(s):
+        await s.say(0.9)
+        await s.until_state(S.SPEAKING)
+        await s.noise(0.3)
+        await s.until(lambda: s.trace.of("interruption_discarded"))
+        await s.until(lambda: any(e["turn"] == 1 for e in s.trace.of("stt_interim")), timeout=5)
+
+    s = await run_session(script, stt=stt, agent=FakeAgent(reply=lambda t: long_reply))
+    interim = next(e for e in s.trace.of("stt_interim") if e["turn"] == 1)
+    assert interim["text"] == "one" and interim.get("stale") is True
+    # it landed after the barge-in opened turn 2
+    assert interim["t"] > s.trace.of("barge_in")[0]["t"]
+    assert not s.trace.of("interruption_confirmed")
+    assert not [c for c in s.agent.calls if c[0] == "interrupted"]
+
+
+async def test_code_blocks_are_not_spoken():
+    reply = "Run this:\n```python\nprint(3.14)\n```\nThen edit file.py, e.g. line 3. Done."
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until(lambda: s.agent.calls and s.tracker.state is S.IDLE)
+
+    s = await run_session(script, agent=FakeAgent(reply=lambda t: reply))
+    spoken = " ".join(s.tts.spoken)
+    assert "print" not in spoken
+    assert "Then edit file.py, e.g. line 3." in s.tts.spoken

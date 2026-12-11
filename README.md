@@ -28,6 +28,45 @@ src/voice_harness/
 tests/
 ```
 
+## How it works
+
+```
+transport.input -> TurnProcessor -> AgentBridgeProcessor -> LLMTextProcessor
+               -> TTS -> PlaybackObserver -> transport.output
+```
+
+- **TurnProcessor** (`core/turn.py`) owns the user side: Silero VAD, SmartTurn,
+  the turn's audio, per-segment interim transcripts and the whole-turn
+  re-transcription (in background tasks, so the audio path never blocks).
+- **AgentBridgeProcessor** (`core/agent.py`) sends finished turns to an
+  `AgentBridge` (`bridges/base.py`) and streams the reply on.
+- **LLMTextProcessor + TTS** (`core/speech.py`, `core/tts.py`): Pipecat's
+  sentence splitting; fenced code blocks are a separate text type the TTS skips.
+- **PlaybackObserver** (`core/playback.py`) sees when reply audio actually
+  plays and what was heard before a barge-in.
+- **TurnStateTracker** (`core/state.py`) is the single state machine all three
+  report to; illegal transitions are traced as `state_ignored`, never applied.
+
+States: `IDLE`, `LISTENING`, `PROCESSING_STT`, `PROCESSING_AGENT`,
+`GENERATING`, `SPEAKING`, `INTERRUPTED`. Speech during `PROCESSING_AGENT` /
+`GENERATING` (no reply audio yet) is a **continuation**: the agent is cancelled
+and the whole turn is re-transcribed and re-sent. Speech during `SPEAKING` is a
+**barge-in**: speech stops, a new turn starts, and the agent is told what was
+heard only once a transcript confirms the interruption.
+
+### Trace
+
+One JSONL line per event — `t` (s, monotonic from start), `ev`, `turn`, then
+event fields: `state` (`from`/`to`/`trigger` + timings), `vad_start`,
+`vad_stop`, `smart_turn`, `turn_end`, `stt_interim`, `stt_final` (`text`, `ms`,
+`audio_ms`, `filtered`, `stale`), `continuation`, `barge_in`,
+`interruption_confirmed`/`_discarded`, `bridge_send`/`_cancel`/`_interrupted`,
+`reply_first_text`, `reply_end`, `tts_text`, `bot_started`/`_stopped`, `heard`.
+
+```sh
+jq -c 'select(.ev=="state") | [.turn,.from,.to,.trigger]' trace.jsonl
+```
+
 ## Development
 
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).

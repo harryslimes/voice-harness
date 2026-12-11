@@ -1,0 +1,108 @@
+"""Agent side: sends user turns to an AgentBridge and streams its reply to TTS."""
+
+from __future__ import annotations
+
+import asyncio
+
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    Frame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from voice_harness.bridges.base import AgentBridge, InterruptAware
+from voice_harness.core.frames import (
+    BargeInFrame,
+    ContinuationFrame,
+    InterruptionResolvedFrame,
+    UserTurnFrame,
+)
+from voice_harness.core.state import TurnStateTracker
+
+
+class AgentBridgeProcessor(FrameProcessor):
+    def __init__(self, *, bridge: AgentBridge, tracker: TurnStateTracker, **kwargs):
+        super().__init__(**kwargs)
+        self._bridge = bridge
+        self._tracker = tracker
+        self._trace = tracker.trace
+        self._pumps: dict[int, asyncio.Task] = {}
+        self._muted: set[int] = set()  # barged-in turns: keep draining, stop speaking
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, UserTurnFrame):
+            await self._start_turn(frame.turn_id, frame.text)
+            return
+        if isinstance(frame, ContinuationFrame):
+            await self._cancel(frame.turn_id, reason="continuation")
+        elif isinstance(frame, BargeInFrame):
+            self._muted.add(frame.turn_id)
+            self._trace.emit("reply_muted", turn=frame.turn_id)
+        elif isinstance(frame, InterruptionResolvedFrame):
+            await self._resolve_interruption(frame)
+        elif isinstance(frame, (EndFrame, CancelFrame)):
+            for task in list(self._pumps.values()):
+                task.cancel()
+        await self.push_frame(frame, direction)
+
+    async def _start_turn(self, turn_id: int, text: str) -> None:
+        self._muted.discard(turn_id)
+        self._tracker.reply_finished.discard(turn_id)
+        self._tracker.heard[turn_id] = []
+        self._trace.emit("bridge_send", turn=turn_id, text=text)
+        try:
+            await self._bridge.send_user_turn(text, turn_id)
+        except Exception as e:  # noqa: BLE001 - any agent failure ends the turn
+            self._trace.emit("agent_error", turn=turn_id, error=f"{type(e).__name__}: {e}")
+            self._tracker.fire("agent_error")
+            return
+        self._pumps[turn_id] = self.create_task(self._pump(turn_id), f"pump-{turn_id}")
+
+    async def _pump(self, turn_id: int) -> None:
+        parts: list[str] = []
+        first = True
+        try:
+            await self.push_frame(LLMFullResponseStartFrame())
+            async for delta in self._bridge.replies(turn_id):
+                parts.append(delta)
+                if turn_id in self._muted:
+                    continue
+                if first:
+                    first = False
+                    self._trace.emit("reply_first_text", turn=turn_id)
+                    self._tracker.fire("first_text")
+                await self.push_frame(LLMTextFrame(text=delta))
+        except asyncio.CancelledError:
+            self._trace.emit("reply_cancelled", turn=turn_id, chars=len("".join(parts)))
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._trace.emit("agent_error", turn=turn_id, error=f"{type(e).__name__}: {e}")
+            self._tracker.fire("agent_error")
+            return
+        finally:
+            self._pumps.pop(turn_id, None)
+        muted = turn_id in self._muted
+        self._tracker.reply_finished.add(turn_id)
+        self._trace.emit("reply_end", turn=turn_id, text="".join(parts), muted=muted or None)
+        if not muted:
+            await self.push_frame(LLMFullResponseEndFrame())
+
+    async def _cancel(self, turn_id: int, *, reason: str) -> None:
+        task = self._pumps.pop(turn_id, None)
+        if task is not None:
+            await self.cancel_task(task)
+        self._trace.emit("bridge_cancel", turn=turn_id, reason=reason)
+        await self._bridge.cancel(turn_id)
+
+    async def _resolve_interruption(self, frame: InterruptionResolvedFrame) -> None:
+        if not frame.confirmed:
+            return  # reply stands as delivered; nothing to tell the agent
+        heard = "".join(self._tracker.heard.get(frame.turn_id, [])).strip()
+        self._trace.emit("bridge_interrupted", turn=frame.turn_id, heard=heard)
+        if isinstance(self._bridge, InterruptAware):
+            await self._bridge.interrupted(frame.turn_id, heard)
