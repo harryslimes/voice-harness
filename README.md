@@ -37,10 +37,17 @@ cp local.env.example local.env  # agent endpoint, model, key (gitignored)
 ```
 
 Then open the page. Browsers only allow the microphone on `https://` or
-`http://localhost`, so from another machine either forward the port —
-`ssh -L 8770:localhost:8770 gx10` and open `http://localhost:8770` — or serve
-HTTPS (`--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …`, e.g. certs from
-`tailscale cert`). Each session writes `traces/session-<time>.jsonl`; the page
+`http://localhost`. Over the tailnet, let Tailscale terminate HTTPS (tailnet
+only, valid cert) in front of the local server:
+
+```sh
+tailscale serve --bg --https=8770 http://127.0.0.1:8770   # once; persists
+# open https://<this-machine>.<tailnet>.ts.net:8770/
+tailscale serve --https=8770 off                          # to remove
+```
+
+Or forward the port: `ssh -L 8770:localhost:8770 <host>` and open
+`http://localhost:8770`. Each session writes `traces/session-<time>.jsonl`; the page
 has a trace panel and a *Copy trace* button, and
 `uv run python -m voice_harness.debug.live traces/session-….jsonl --tail`
 shows it in a terminal.
