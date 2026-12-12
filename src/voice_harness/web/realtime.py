@@ -80,7 +80,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.serializers.base_serializer import FrameSerializer
 
-from voice_harness.core.turn import TurnParams, describe, turn_settings
+from voice_harness.core.turn import LIMITS, TurnParams, describe, turn_settings
 
 WIRE_RATE = 24000
 PIPELINE_IN_RATE = 16000
@@ -130,7 +130,8 @@ def turn_detection_settings(td) -> dict:
     {"type": "server_vad", "silence_duration_ms"}: minimum silence before a turn may end.
     {"type": "semantic_vad", "eagerness": high|medium|auto|low}: snappy|normal|normal|patient.
     Our additions, in either: "patience" (snappy|normal|patient), "min_silence_ms",
-    "max_silence_ms", "end_confidence"."""
+    "max_silence_ms", "end_confidence", "max_silence_incomplete_ms", "min_volume",
+    "vad_confidence", "start_ms" (core/turn.py LIMITS)."""
     if td is None:
         return {"manual": True}
     if not isinstance(td, dict):
@@ -149,7 +150,7 @@ def turn_detection_settings(td) -> dict:
         out["patience"] = td["patience"]
     if td.get("silence_duration_ms") is not None:
         out["min_silence_ms"] = td["silence_duration_ms"]
-    for k in ("min_silence_ms", "max_silence_ms", "end_confidence"):
+    for k in LIMITS:
         if td.get(k) is not None:
             out[k] = td[k]
     return out

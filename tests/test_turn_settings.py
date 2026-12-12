@@ -158,3 +158,35 @@ async def test_switching_modes_mid_session():
 
 async def push_settings(s, settings):
     await s.feed.push_frame(InputTransportMessageFrame(message={"type": "session_update", "turn_settings": settings}))
+
+
+def test_aec_client_defaults_and_detection_settings():
+    p = turn_settings(TurnParams(), {"aec": "client"})
+    assert (p.min_volume, p.max_silence_incomplete_ms) == (0.4, 8000)
+    p = turn_settings(TurnParams(), {"aec": "client", "min_volume": "0.5", "max_silence_incomplete_ms": 6000})
+    assert (p.min_volume, p.max_silence_incomplete_ms) == (0.5, 6000)  # explicit values win
+    p = turn_settings(TurnParams(), {"min_volume": 2, "vad_confidence": 0, "start_ms": 5000})
+    assert (p.min_volume, p.vad_confidence, p.start_ms) == (1.0, 0.1, 1000)
+    assert turn_settings(TurnParams(), {}).min_volume is None  # the server's VAD settings
+
+
+async def test_clearly_unfinished_sentences_get_the_longer_wait():
+    # trace 20261212-180052: Smart Turn said 0.011 at "...where you've not actually",
+    # but max_silence ended the turn while the user was still (quietly) talking.
+    params = turn_settings(TurnParams(), {"end_confidence": 0.8, "max_silence_ms": 1500,
+                                          "max_silence_incomplete_ms": 3000})
+    s = await run_session(one_turn, smart_turn=ProbSmartTurn(0.05), turn_params=params)
+    assert 2700 <= s.trace.of("turn_end")[0]["smart_turn_wait_ms"] <= 2950  # 0.2 s VAD stop + 2.8 s
+    s = await run_session(one_turn, smart_turn=ProbSmartTurn(0.3), turn_params=params)  # unsure: as before
+    assert 1200 <= s.trace.of("turn_end")[0]["smart_turn_wait_ms"] <= 1450
+
+
+async def test_min_volume_reaches_the_speech_detector():
+    async def script(s):
+        await s.say(0.8)
+        await s.pause(1.5)
+
+    s = await run_session(script, turn_params=turn_settings(TurnParams(), {"min_volume": 1.0}))
+    assert not s.trace.of("vad_start")  # the test tone is below a floor of 1.0
+    s = await run_session(script, turn_params=turn_settings(TurnParams(), {"min_volume": 0.0}))
+    assert s.trace.of("vad_start")

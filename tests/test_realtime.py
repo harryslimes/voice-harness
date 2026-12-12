@@ -183,3 +183,12 @@ async def test_turn_detection_in_session_update():
 
     await emit(s, sent, trace("commit_ignored", reason="empty"))
     assert sent[-1]["error"]["code"] == "input_audio_buffer_commit_empty"
+
+
+def test_detection_settings_in_turn_detection():
+    from voice_harness.web.realtime import turn_detection_settings
+
+    out = turn_detection_settings({"type": "server_vad", "min_volume": 0.35, "start_ms": 150,
+                                   "max_silence_incomplete_ms": 7000, "vad_confidence": 0.6})
+    assert out == {"manual": False, "min_volume": 0.35, "start_ms": 150,
+                   "max_silence_incomplete_ms": 7000, "vad_confidence": 0.6}

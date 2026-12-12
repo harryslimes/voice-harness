@@ -81,6 +81,17 @@ class TurnParams:
     # the reply or by being short near playback; drop only near-verbatim runs of 6+
     # words of the reply that was playing (EchoGuard.exact_echo), traced as echo_dropped.
     aec_client: bool = False
+    # When Smart Turn is sure the user is mid-sentence (probability below
+    # incomplete_below), wait up to this much silence instead of max_silence_ms
+    # (None = no difference). For thinking pauses in long turns.
+    max_silence_incomplete_ms: int | None = None
+    incomplete_below: float = 0.1
+    # Speech detection (None = the server's VADParams). min_volume: sound quieter than
+    # this (0-1, Pipecat's loudness scale) is never speech; vad_confidence: how sure
+    # Silero must be; start_ms: how long speech must last before a turn or barge-in starts.
+    min_volume: float | None = None
+    vad_confidence: float | None = None
+    start_ms: int | None = None
 
 
 # Named levels. snappy = today's defaults (VAD stop 0.2 s, Smart Turn 0.5, timeout 0.2 + 1.0 s).
@@ -89,7 +100,14 @@ PATIENCE: dict[str, dict] = {
     "normal": {"min_silence_ms": 500, "end_confidence": 0.65, "max_silence_ms": 2000},
     "patient": {"min_silence_ms": 900, "end_confidence": 0.8, "max_silence_ms": 3500},
 }
-LIMITS = {"min_silence_ms": (200, 5000), "max_silence_ms": (200, 10000), "end_confidence": (0.05, 0.99)}
+LIMITS = {"min_silence_ms": (200, 5000), "max_silence_ms": (200, 10000), "end_confidence": (0.05, 0.99),
+          "max_silence_incomplete_ms": (200, 20000), "min_volume": (0.0, 1.0), "vad_confidence": (0.1, 0.95),
+          "start_ms": (60, 1000)}
+FLOATS = {"end_confidence", "min_volume", "vad_confidence"}
+# A client with its own echo canceller (?aec=client) can afford to hear quieter speech,
+# and gets the longer wait for clearly unfinished sentences, unless it says otherwise.
+AEC_CLIENT_DEFAULTS = {"min_volume": 0.4, "max_silence_incomplete_ms": 8000}
+SETTING_KEYS = ("patience", *LIMITS)
 
 
 def turn_settings(base: TurnParams, settings: dict) -> TurnParams:
@@ -106,12 +124,16 @@ def turn_settings(base: TurnParams, settings: dict) -> TurnParams:
         if v is None:
             continue
         v = float(v)
-        out[key] = min(max(v, lo), hi) if key == "end_confidence" else int(min(max(v, lo), hi))
+        out[key] = min(max(v, lo), hi) if key in FLOATS else int(min(max(v, lo), hi))
     aec = settings.get("aec")
     if aec is not None:
         if aec not in ("client", "none"):
             raise ValueError("aec must be client or none")
         out["aec_client"] = aec == "client"
+        if aec == "client":
+            for key, v in AEC_CLIENT_DEFAULTS.items():
+                if settings.get(key) is None:
+                    out[key] = v
     if "manual" in settings and settings["manual"] is not None:
         out["manual"] = bool(settings["manual"])
     p = replace(base, **out)
@@ -123,7 +145,7 @@ def turn_settings(base: TurnParams, settings: dict) -> TurnParams:
 def describe(p: TurnParams) -> dict:
     """The patience fields of ``p`` (for session.updated / traces)."""
     return {f.name: getattr(p, f.name) for f in fields(p)
-            if f.name in ("min_silence_ms", "max_silence_ms", "end_confidence", "manual")}
+            if f.name in (*LIMITS, "manual")}
 
 
 class TurnProcessor(FrameProcessor):
@@ -167,6 +189,7 @@ class TurnProcessor(FrameProcessor):
         self._turn_speech_ms = 0.0  # speech (not pre-roll/trailing silence) in this turn
         self._turn_near = False  # this turn began while our audio was (just) playing
         self._turn_start = 0.0  # ... and the current turn's first segment
+        self._last_prob: float | None = None  # Smart Turn's probability at the last pause
         self._tasks: set[asyncio.Task] = set()
 
     # -- frame entry ----------------------------------------------------
@@ -174,7 +197,8 @@ class TurnProcessor(FrameProcessor):
         await super().setup(setup)
         self._vad.set_sample_rate(setup.audio_in_sample_rate)
         self._smart_turn.set_sample_rate(setup.audio_in_sample_rate)
-        self._smart_turn.update_vad_start_secs(self._vad.params.start_secs)
+        self._vad_base = self._vad.params
+        self._apply_vad()
         # We time the end-of-turn silence ourselves (TurnParams.max_silence_ms): the
         # analyzer's own timer stops counting once its model says "complete", which a
         # stricter end_confidence may overrule.
@@ -195,8 +219,22 @@ class TurnProcessor(FrameProcessor):
             if self._tracker.state in (State.LISTENING, State.PROCESSING_STT) and not self._committed:
                 self._turn_audio.extend(self._manual_buf)
             self._manual_buf = bytearray()
+        self._apply_vad()
         self._trace.emit("turn_settings", **describe(self._p))
         return self._p
+
+    def _apply_vad(self) -> None:
+        """Speech detection settings for this connection, over the server's VADParams."""
+        base = getattr(self, "_vad_base", None)
+        if base is None:
+            return  # before setup(): applied there
+        p = self._p
+        params = base.model_copy(update={k: v for k, v in {
+            "min_volume": p.min_volume, "confidence": p.vad_confidence,
+            "start_secs": None if p.start_ms is None else p.start_ms / 1000}.items() if v is not None})
+        if params != self._vad.params:
+            self._vad.set_params(params)
+        self._smart_turn.update_vad_start_secs(params.start_secs)
 
     def _vad_stop_ms(self) -> float:
         return self._vad.params.stop_secs * 1000
@@ -205,6 +243,10 @@ class TurnProcessor(FrameProcessor):
         return self._p.min_silence_ms if self._p.min_silence_ms is not None else self._vad_stop_ms()
 
     def _max_silence(self) -> float:
+        p = self._p
+        if (p.max_silence_incomplete_ms is not None and self._last_prob is not None
+                and self._last_prob < p.incomplete_below):
+            return max(p.max_silence_incomplete_ms, p.max_silence_ms or 0)
         if self._p.max_silence_ms is not None:
             return self._p.max_silence_ms
         return self._vad_stop_ms() + self._analyzer_stop_ms
@@ -266,6 +308,7 @@ class TurnProcessor(FrameProcessor):
         self._end_pending = None
         self._timed_out = False
         self._quiet_ms = 0.0
+        self._last_prob = None
         self._trace.emit("vad_start", state=t.state.value)
         state = t.state
         if self._p.manual and self._committed and state is State.PROCESSING_STT:
@@ -401,6 +444,7 @@ class TurnProcessor(FrameProcessor):
 
         state, metrics = await self._smart_turn.analyze_end_of_turn()
         prob = getattr(metrics, "probability", None)
+        self._last_prob = prob
         if self._p.end_confidence is not None and prob is not None:
             complete = prob >= self._p.end_confidence
         else:

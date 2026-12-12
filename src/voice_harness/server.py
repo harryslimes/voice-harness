@@ -37,7 +37,7 @@ from voice_harness.bridges.base import AgentBridge
 from voice_harness.bridges.fake import FakeAgent
 from voice_harness.core.pipeline import VoiceConfig, build_pipeline, default_components
 from voice_harness.core.state import TurnStateTracker
-from voice_harness.core.turn import turn_settings
+from voice_harness.core.turn import SETTING_KEYS, turn_settings
 from voice_harness.debug.trace import Trace
 from voice_harness.web.serializer import HarnessSerializer
 
@@ -313,9 +313,10 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         # Turn patience / push to talk for this connection (core/turn.py; also session.update):
         #   ?patience=snappy|normal|patient  ?min_silence_ms=  ?max_silence_ms=  ?end_confidence=
         #   ?turn_detection=none  (push to talk: turns end on input_audio_buffer.commit)
+        #   ?max_silence_incomplete_ms=  (wait for clearly unfinished sentences)
+        #   ?min_volume=  ?vad_confidence=  ?start_ms=  (speech detection)
         #   ?aec=client  (the client cancels echo; see below)
-        turn = {k: q.get(k) for k in ("patience", "min_silence_ms", "max_silence_ms", "end_confidence")
-                if q.get(k)}
+        turn = {k: q.get(k) for k in SETTING_KEYS if q.get(k)}
         if q.get("turn_detection") == "none":
             turn["manual"] = True
         # ?aec=client: the client runs its own echo canceller, so don't drop turns for

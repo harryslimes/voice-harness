@@ -262,6 +262,14 @@ plays still continues the same turn. Push to talk: `turn_detection: null` (or
 `input_audio_buffer.clear` drops it; VAD still drives transcription, the echo filter and
 barge-in. `session.updated` shows the settings in effect.
 
+Also per connection (query or `turn_detection`): `?max_silence_incomplete_ms=` (200–20000:
+when Smart Turn is clearly saying "mid-sentence", probability under 0.1, wait up to this
+much silence instead of max_silence_ms: thinking pauses), and speech detection:
+`?min_volume=` (0–1, default 0.6: quieter sound is never speech; lower it for a distant or
+quiet mic), `?vad_confidence=` (0.1–0.95, default 0.5) and `?start_ms=` (60–1000, default
+200: speech needed before a turn or barge-in starts). `?aec=client` defaults
+min_volume to 0.4 and max_silence_incomplete_ms to 8000 (explicit values win).
+
 Live partial transcripts: while the user speaks, the turn so far is re-transcribed every
 `VH_REALTIME_PARTIAL_MS` (default 500, 0 = off; at most one in flight) and sent as
 `conversation.item.input_audio_transcription.delta` (append-only: only words two
