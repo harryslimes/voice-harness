@@ -295,6 +295,9 @@ Clients that cancel echo themselves (e.g. WebRTC AEC3 fed the audio they play) c
 with `?aec=client`: then neither of those applies, since the user may well repeat the
 reply's words ("stop, quick question"); only a transcript that is a near-verbatim run of
 6+ words of the reply playing at that moment is dropped as echo (traced as `echo_dropped`).
+It also lowers `min_volume` to 0.4 (quiet speech counts), except while our audio plays or
+just after (`playback_min_volume`, default 0.6 with `aec=client`): an echo canceller that
+hasn't settled leaves the reply in the mic nearly as loud as speech.
 A turn that is only a phrase speech-to-text models make up from noise or echo ("Thanks
 for watching.", "Please subscribe.", "Subtitles by ...") is dropped as `hallucination`,
 in every mode; "Thank you." or "Bye." on their own are kept.

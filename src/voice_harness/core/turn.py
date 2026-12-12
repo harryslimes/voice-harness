@@ -92,6 +92,10 @@ class TurnParams:
     min_volume: float | None = None
     vad_confidence: float | None = None
     start_ms: int | None = None
+    # min_volume while our reply is playing at the client (or just stopped; None = same as
+    # min_volume). A client echo canceller that hasn't converged leaves the reply in the mic
+    # at speech-like loudness; a barge-in then has to be as loud as normal speech.
+    playback_min_volume: float | None = None
 
 
 # Named levels. snappy = today's defaults (VAD stop 0.2 s, Smart Turn 0.5, timeout 0.2 + 1.0 s).
@@ -102,11 +106,13 @@ PATIENCE: dict[str, dict] = {
 }
 LIMITS = {"min_silence_ms": (200, 5000), "max_silence_ms": (200, 10000), "end_confidence": (0.05, 0.99),
           "max_silence_incomplete_ms": (200, 20000), "min_volume": (0.0, 1.0), "vad_confidence": (0.1, 0.95),
-          "start_ms": (60, 1000)}
-FLOATS = {"end_confidence", "min_volume", "vad_confidence"}
+          "start_ms": (60, 1000), "playback_min_volume": (0.0, 1.0)}
+FLOATS = {"end_confidence", "min_volume", "vad_confidence", "playback_min_volume"}
 # A client with its own echo canceller (?aec=client) can afford to hear quieter speech,
 # and gets the longer wait for clearly unfinished sentences, unless it says otherwise.
-AEC_CLIENT_DEFAULTS = {"min_volume": 0.4, "max_silence_incomplete_ms": 8000}
+# Quiet speech counts only while nothing of ours is playing: leftover echo from a canceller
+# that hasn't settled measured 0.43-0.77 on this scale (real speech ~0.7-0.9).
+AEC_CLIENT_DEFAULTS = {"min_volume": 0.4, "max_silence_incomplete_ms": 8000, "playback_min_volume": 0.6}
 SETTING_KEYS = ("patience", *LIMITS)
 
 
@@ -188,6 +194,7 @@ class TurnProcessor(FrameProcessor):
         self._seg_pre = 0  # bytes of pre-roll at the start of the current segment
         self._turn_speech_ms = 0.0  # speech (not pre-roll/trailing silence) in this turn
         self._turn_near = False  # this turn began while our audio was (just) playing
+        self._vad_playback = False  # VAD currently uses playback_min_volume
         self._turn_start = 0.0  # ... and the current turn's first segment
         self._last_prob: float | None = None  # Smart Turn's probability at the last pause
         self._tasks: set[asyncio.Task] = set()
@@ -229,8 +236,11 @@ class TurnProcessor(FrameProcessor):
         if base is None:
             return  # before setup(): applied there
         p = self._p
+        min_volume = p.min_volume
+        if self._vad_playback and p.playback_min_volume is not None:
+            min_volume = p.playback_min_volume
         params = base.model_copy(update={k: v for k, v in {
-            "min_volume": p.min_volume, "confidence": p.vad_confidence,
+            "min_volume": min_volume, "confidence": p.vad_confidence,
             "start_secs": None if p.start_ms is None else p.start_ms / 1000}.items() if v is not None})
         if params != self._vad.params:
             self._vad.set_params(params)
@@ -277,6 +287,11 @@ class TurnProcessor(FrameProcessor):
         if self._segment is not None:
             self._maybe_partial(len(audio))
 
+        if not self._speaking and self._p.playback_min_volume is not None:
+            playing = self._tracker.echo.near_playback(self._trace.now())
+            if playing != self._vad_playback:  # switch only between speech segments
+                self._vad_playback = playing
+                self._apply_vad()
         vad_state = await self._vad.analyze_audio(audio)
         if not self._speaking and vad_state == VADState.SPEAKING:
             self._speaking = True

@@ -162,7 +162,7 @@ async def push_settings(s, settings):
 
 def test_aec_client_defaults_and_detection_settings():
     p = turn_settings(TurnParams(), {"aec": "client"})
-    assert (p.min_volume, p.max_silence_incomplete_ms) == (0.4, 8000)
+    assert (p.min_volume, p.max_silence_incomplete_ms, p.playback_min_volume) == (0.4, 8000, 0.6)
     p = turn_settings(TurnParams(), {"aec": "client", "min_volume": "0.5", "max_silence_incomplete_ms": 6000})
     assert (p.min_volume, p.max_silence_incomplete_ms) == (0.5, 6000)  # explicit values win
     p = turn_settings(TurnParams(), {"min_volume": 2, "vad_confidence": 0, "start_ms": 5000})
@@ -190,3 +190,23 @@ async def test_min_volume_reaches_the_speech_detector():
     assert not s.trace.of("vad_start")  # the test tone is below a floor of 1.0
     s = await run_session(script, turn_params=turn_settings(TurnParams(), {"min_volume": 0.0}))
     assert s.trace.of("vad_start")
+
+
+async def test_playback_min_volume_applies_only_while_our_audio_plays():
+    # Leftover echo from a client canceller that hasn't settled: while the reply plays,
+    # sound must clear playback_min_volume to count as speech (here: nothing can).
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(State.SPEAKING)
+        await s.pause(0.3)
+        await s.say(0.8)  # during playback: below the floor of 1.0, no barge-in
+        await s.until_state(State.IDLE, timeout=20)
+        await s.pause(1.8)  # past the near-playback tail
+        await s.say(0.8)  # after playback: min_volume 0.0 applies again
+        await s.until(lambda: len(s.trace.of("vad_start")) >= 2, timeout=5)
+
+    params = turn_settings(TurnParams(), {"min_volume": 0.0, "playback_min_volume": 1.0})
+    s = await run_session(script, turn_params=params,
+                          agent=FakeAgent(reply=lambda t: "This is a fairly long answer. " * 3))
+    assert not s.trace.of("barge_in")
+    assert len(s.trace.of("vad_start")) == 2
