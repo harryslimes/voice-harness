@@ -83,8 +83,15 @@ def _generate(text: str, voice: str, num_step: int | None) -> tuple[np.ndarray, 
         kwargs["instruct"] = voice.removeprefix("design:").strip()
     elif voice != "auto":
         raise KeyError(f"unknown voice {voice!r}")
+    import mlx.core as mx
+
     t0 = time.perf_counter()
-    parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in _model.generate(**kwargs)]
+    try:
+        parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in _model.generate(**kwargs)]
+    finally:
+        # MLX keeps freed buffers for reuse with no size limit: left alone the cache grew
+        # to 24 GB and pushed everything else on the Mac into swap.
+        mx.clear_cache()
     audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
     return audio, (time.perf_counter() - t0) * 1000
 

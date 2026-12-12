@@ -63,8 +63,15 @@ def _load() -> None:
 
 
 def _run(model, audio: np.ndarray) -> str:
-    out = model.generate(audio, language=LANGUAGE, transcript_mode=MODE, sample_rate=SAMPLE_RATE)
-    return (out.text or "").strip()
+    import mlx.core as mx
+
+    try:
+        out = model.generate(audio, language=LANGUAGE, transcript_mode=MODE, sample_rate=SAMPLE_RATE)
+        return (out.text or "").strip()
+    finally:
+        # MLX keeps freed buffers for reuse with no size limit: left alone the cache grew
+        # to 14 GB, pushing the weights into swap (a 2-6 s first call after idle).
+        mx.clear_cache()
 
 
 @app.get("/health")

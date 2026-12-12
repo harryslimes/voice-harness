@@ -272,6 +272,27 @@ async def test_live_partials_while_speaking_and_bounded():
     assert not s.trace.of("stt_partial")
 
 
+async def test_slow_partial_landing_in_a_pause_is_kept():
+    # A partial that finishes just after the user paused (same turn, not ended) still
+    # goes out; dropping it froze the live line until speech resumed (cold STT on a Mac).
+    from voice_harness.core.turn import TurnParams
+
+    slow = BurstSTT(delay=lambda ms, n: 0.9)
+
+    async def script(s):
+        await s.say(1.0)
+        await s.pause(1.0)
+        await s.say(1.0)
+        await s.until(lambda: s.agent.calls)
+        await s.pause(0.2)
+
+    s = await run_session(script, stt=slow, smart_turn=ScriptedSmartTurn([False]),
+                          turn_params=TurnParams(partial_ms=500))
+    stop = s.trace.of("vad_stop")[0]["t"]
+    resume = next(e["t"] for e in s.trace.of("vad_start") if e["t"] > stop)
+    assert any(stop < p["t"] < resume for p in s.trace.of("stt_partial"))
+
+
 async def test_short_speech_during_playback_is_not_a_turn():
     # A muffled fragment of the reply leaking into the mic: ~0.2 s of "speech" during
     # playback, transcribed as words that don't match the reply closely enough.

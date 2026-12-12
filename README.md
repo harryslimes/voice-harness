@@ -295,6 +295,9 @@ Clients that cancel echo themselves (e.g. WebRTC AEC3 fed the audio they play) c
 with `?aec=client`: then neither of those applies, since the user may well repeat the
 reply's words ("stop, quick question"); only a transcript that is a near-verbatim run of
 6+ words of the reply playing at that moment is dropped as echo (traced as `echo_dropped`).
+A turn that is only a phrase speech-to-text models make up from noise or echo ("Thanks
+for watching.", "Please subscribe.", "Subtitles by ...") is dropped as `hallucination`,
+in every mode; "Thank you." or "Bye." on their own are kept.
 When a rejected turn had already cut a reply off (`external.reply.interrupted` was sent),
 its `...input_audio_transcription.failed` carries `"interrupted": true`.
 

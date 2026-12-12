@@ -113,3 +113,15 @@ def test_listing_endpoint(monkeypatch):
                                "default": True, "available": True}
     r = TestClient(app).post("/v1/audio/transcriptions", files={"file": ("a.wav", b"x")}, data={"model": "nope"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "unknown_transcription_model"
+
+
+def test_classify_drops_made_up_whole_turn_phrases_only():
+    from voice_harness.core.stt import classify
+
+    for text in ("Thanks for watching.", "Thank you for watching!", "Subscribe.",
+                 "Please like and subscribe.", "Subtitles by the Amara.org community"):
+        assert classify(text) == "hallucination", text
+    for text in ("Thank you.", "Thanks.", "Bye.", "Thanks for watching that video with me, what next?",
+                 "Should I subscribe to it?"):
+        assert classify(text) is None, text
+    assert classify("Um, uh.") == "filler"

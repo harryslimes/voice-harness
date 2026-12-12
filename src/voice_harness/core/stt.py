@@ -17,6 +17,19 @@ BYTES_PER_MS = SAMPLE_RATE * 2 // 1000  # PCM16 mono
 # Whisper does, and to an agent they can be real turns.
 _FILLER = frozenset({"uh", "um", "umm", "hmm", "mm", "mhm", "ah", "eh", "oh", "huh", "er"})
 
+# Whole-turn phrases speech-to-text models make up from noise or echo (learned from
+# subtitled videos): a turn that is only one of these is dropped as "hallucination".
+# Kept short on purpose: "thank you", "bye", "see you" can be real turns.
+_HALLUCINATIONS = frozenset({
+    "thanks for watching", "thank you for watching", "thank you so much for watching",
+    "thank you very much for watching", "thanks for watching everyone", "thank you all for watching",
+    "subscribe", "please subscribe", "like and subscribe", "please like and subscribe",
+    "don't forget to subscribe", "subscribe to my channel", "please subscribe to my channel",
+    "thanks for watching please subscribe", "thank you for watching please subscribe",
+    "see you in the next video", "thanks for watching see you in the next video",
+})
+_HALLUCINATION_PREFIXES = ("subtitles by", "captions by", "transcribed by", "transcription by")
+
 
 @dataclass(frozen=True)
 class STTResult:
@@ -42,6 +55,9 @@ def classify(text: str) -> str | None:
         return "empty"
     if words and all(w in _FILLER for w in words):
         return "filler"
+    phrase = " ".join(w.strip("'") for w in words)
+    if phrase in _HALLUCINATIONS or phrase.startswith(_HALLUCINATION_PREFIXES):
+        return "hallucination"
     return None
 
 

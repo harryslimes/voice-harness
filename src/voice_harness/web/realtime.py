@@ -48,7 +48,7 @@ Server -> client events sent:
   input_audio_buffer.committed  as soon as the user's turn ends (before transcription); then
   conversation.item.created (user), conversation.item.input_audio_transcription.completed,
   or ...input_audio_transcription.failed if the turn had no usable speech (error.code: empty,
-      filler, echo, too_short, short_near_playback); "interrupted": true on it when that
+      filler, hallucination, echo, too_short, short_near_playback); "interrupted": true on it when that
       speech had already cut a reply off (external.reply.interrupted was sent)
   response.created, response.output_item.added, response.content_part.added,
   response.output_audio.delta, response.output_audio_transcript.delta,
@@ -378,7 +378,7 @@ class RealtimeSerializer(FrameSerializer):
             iid, self._user_item = self._user_item, None  # nothing usable was said: this item ends here
             failed = {"item_id": iid, "content_index": 0,
                       "error": {"type": "transcription_error", "code": e["filtered"],
-                                "message": "no usable speech in the turn (empty, filler, echo or too short)"}}
+                                "message": "no usable speech in the turn (empty, filler, a made-up phrase, echo or too short)"}}
             if iid in self._interrupting:  # it already cut a reply off: the client may want to say sorry
                 failed["interrupted"] = True
             return [self._ev("conversation.item.input_audio_transcription.failed", **failed)]

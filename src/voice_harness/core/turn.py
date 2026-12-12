@@ -406,7 +406,12 @@ class TurnProcessor(FrameProcessor):
             result = self._echo_check(await self._stt.transcribe(audio), started)
         finally:
             self._partial_busy = False
-        if turn != self._tracker.turn or not result.usable or self._tracker.state is not State.LISTENING:
+        # A slow transcription can land just after a pause began (PROCESSING_STT, same
+        # turn, not yet ended): still worth sending, or the live line freezes until
+        # speech resumes.
+        state = self._tracker.state
+        paused = state is State.PROCESSING_STT and not self._flushing and self._deferred_eot is None
+        if turn != self._tracker.turn or not result.usable or not (state is State.LISTENING or paused):
             return  # superseded, empty/filler/echo, or the turn already ended
         self._trace.emit("stt_partial", turn=turn, text=result.text, ms=result.ms, audio_ms=result.audio_ms)
 
