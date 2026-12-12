@@ -39,6 +39,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pipecat.utils.text.transforms.strip_markdown import strip_markdown
 
+from voice_harness.core.normalize import speakable
 from voice_harness.core.tts import SAMPLE_RATE, TTSBackend, list_voices, parse_voice
 
 MAX_CHARS = 4096  # OpenAI's limit for one request
@@ -194,6 +195,10 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
             return JSONResponse({"error": {"message": "response_format must be pcm or wav"}}, status_code=400)
         name, voice = parse_voice(str(body.get("voice") or ""), backends, default_voice)
         backend = backends[name]
+        text = speakable(text, name)  # emoji, symbols, units, pronunciations (core/normalize.py)
+        if not text:
+            return JSONResponse({"error": {"message": "nothing speakable in input (only emoji/symbols?)"}},
+                                status_code=400)
         speed = float(body.get("speed") or backend.speed or 1.0)
         headers = {"X-Voice": f"{name}|{voice}", "X-Sample-Rate": str(SAMPLE_RATE)}
         t0 = time.perf_counter()

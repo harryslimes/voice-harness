@@ -240,6 +240,13 @@ network jitter doesn't starve the client's player; clients should stop playback 
 match what we were just playing (the mic hearing the speaker, `core/echo.py`) are
 dropped as `filtered: "echo"` and don't count as a turn or confirm a barge-in.
 
+Everything spoken is normalised first (`core/normalize.py`): emoji dropped; symbols
+(→ & ± × ≈ ≤), percentages, temperatures, units (200ms, 16 GB), sizes (0.6B),
+multipliers (2x), ranges (10–20) and currency read out; plus a pronunciation list,
+`state/pronunciations.txt` (`written = spoken` per line, re-read on change), editable at
+`/settings/pronunciations` (also `GET/PUT /v1/pronunciations`, and
+`POST /v1/audio/normalize` to preview). Clients still see the original text.
+
 Dictation: OpenAI-compatible `POST /v1/audio/transcriptions` (multipart `file`: wav,
 webm/opus, ogg, mp4/m4a, mp3, flac; `response_format` json | text | verbose_json)
 transcribes with Parakeet; long recordings are cut at pauses into ~30 s pieces.

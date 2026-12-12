@@ -85,9 +85,11 @@ def make_agent(kind: str, model: str | None = None, cfg: VoiceConfig | None = No
 def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
     cfg = cfg or VoiceConfig()
     app = FastAPI(title="voice-harness")
+    from voice_harness.web.pronunciations import add_pronunciation_api
     from voice_harness.web.speech_api import add_speech_api
 
     add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_url)
+    add_pronunciation_api(app, cfg.tts_backends, cfg.tts_default)
 
     @app.middleware("http")
     async def revalidate_pages(request, call_next):

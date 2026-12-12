@@ -21,6 +21,7 @@ from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 
 from voice_harness.core.frames import VoiceSwitchFrame
+from voice_harness.core.normalize import speakable
 from voice_harness.core.stream_buffer import PlaybackClock, RateModel
 from voice_harness.debug.trace import Trace
 
@@ -114,6 +115,12 @@ class HttpTTSService(TTSService):
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         backend = self._backends[self._backend]
+        spoken = speakable(text, self._backend)  # core/normalize.py: emoji, symbols, units, pronunciations
+        if spoken != text and self._trace is not None:
+            self._trace.emit("tts_normalized", text=text, spoken=spoken)
+        if not spoken:
+            return  # nothing sayable (e.g. a lone emoji)
+        text = spoken
         if backend.kind == "voxcpm":
             async for frame in self._run_voxcpm(backend, text, context_id):
                 yield frame
