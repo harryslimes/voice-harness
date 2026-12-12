@@ -27,6 +27,12 @@ turn reaches the client as conversation.item.input_audio_transcription.completed
   external.turn.cancelled {"item_id"}            the user kept talking: drop that request,
                                                  a new transcription with the full text follows
   external.reply.interrupted {"item_id", "heard"} the user cut in; ``heard`` is what was played
+
+Unprompted speech (no user turn needed), spoken once the session is idle:
+  external.say {"text", "id"?}       -> external.say.queued {"id"}, later external.say.started {"id"}
+  external.say.delta {"id", "delta"} / external.say.done {"id"}   the same, streamed
+  external.say.cancelled {"id"}      the user started talking before it played (not retried)
+  external.say.interrupted {"id", "heard"}  the user cut it off
   error code "turn_not_waiting"                   reply text for a turn that is no longer waiting
 
 Server -> client events sent:
@@ -68,7 +74,7 @@ PIPELINE_IN_RATE = 16000
 # Trace events the realtime serializer needs (run_session echoes these to it).
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
-    "reply_end", "barge_in", "reply_cancelled", "agent_error",
+    "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says",
 }
 
 BETA_NAMES = {
@@ -215,6 +221,9 @@ class RealtimeSerializer(FrameSerializer):
                              item_id=self._next_user_item())]
         if ev == "barge_in":
             return self._cancelled()
+        if ev == "agent_says":
+            self._reply_done = False
+            return [self._ev("external.say.started", id=e.get("say_id"))]
         if ev == "vad_stop" and self._speaking_user:
             self._speaking_user = False
             return [self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms,
@@ -313,13 +322,39 @@ class RealtimeSerializer(FrameSerializer):
                     "message": "only assistant text items (the reply to speak) are accepted"}))
             else:
                 await self._external_reply(msg.get("item_id") or item.get("reply_to"), text, done=True)
-        elif kind in ("conversation.item.create", "external.reply.delta", "external.reply.done"):
+        elif kind in ("external.say", "external.say.delta", "external.say.done") and self._external is not None:
+            return await self._external_say(msg, kind)
+        elif kind in ("conversation.item.create", "external.reply.delta", "external.reply.done",
+                      "external.say", "external.say.delta", "external.say.done"):
             await self._send(self._ev("error", error={
                 "type": "invalid_request_error", "code": "unsupported",
                 "message": "text replies need ?agent=external; otherwise speak instead"}))
         return None
 
     # ---- external agent ------------------------------------------------------------------
+    async def _external_say(self, msg: dict, kind: str) -> Frame | None:
+        """Unprompted speech: ``external.say {text, id?}`` (whole), or ``external.say.delta
+        {id, delta}`` ... ``external.say.done {id}`` (streamed). Spoken once the session is
+        idle; ``external.say.queued {id}`` acknowledges it, ``external.say.started {id}``
+        marks it beginning (then the usual response.* events)."""
+        say_id = str(msg.get("id") or "")[:100] or _id("say")
+        text = str(msg.get("text") if kind == "external.say" else msg.get("delta") or "")
+        done = kind != "external.say.delta"
+        if kind == "external.say" and not text.strip():
+            await self._send(self._ev("error", error={"type": "invalid_request_error", "code": "empty_say",
+                                                      "message": "external.say needs text"}))
+            return None
+        created = self._external.say(say_id, text, done)
+        if created is None:
+            await self._send(self._ev("error", error={
+                "type": "invalid_request_error", "code": "say_not_open", "id": say_id,
+                "message": "that say is already finished (or was never started)"}))
+            return None
+        if not created:
+            return None
+        await self._send(self._ev("external.say.queued", id=say_id))
+        return InputTransportMessageFrame(message={"type": "agent_say", "id": say_id})
+
     async def _external_reply(self, item_id: str | None, text: str, *, done: bool) -> None:
         turn = self._turn_by_item.get(item_id) if item_id else None
         if item_id and turn is None:
@@ -340,6 +375,12 @@ class RealtimeSerializer(FrameSerializer):
     async def external_notify(self, event: str, turn_id: int, **fields) -> None:
         """ExternalAgent.notify: tell the client a turn was dropped or cut off."""
         item_id = self._item_by_turn.get(turn_id)
+        if say_id := fields.get("say_id"):
+            if event == "turn_cancelled":  # the user started talking before it played
+                await self._send(self._ev("external.say.cancelled", id=say_id))
+            elif event == "interrupted":
+                await self._send(self._ev("external.say.interrupted", id=say_id, heard=fields.get("heard", "")))
+            return
         if event == "turn_cancelled":
             await self._send(self._ev("external.turn.cancelled", item_id=item_id))
         elif event == "interrupted":

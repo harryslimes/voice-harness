@@ -86,6 +86,7 @@ class TurnProcessor(FrameProcessor):
         self._preroll_bytes = 0
         self._segment: bytearray | None = None
         self._turn_audio = bytearray()
+        self._audio_turn = 0  # the turn _turn_audio belongs to
         self._flush_seq = 0  # bumped whenever an in-flight flush becomes stale
         self._flushing = False
         self._deferred_eot: str | None = None  # end of turn decided while a stale flush ran
@@ -146,6 +147,12 @@ class TurnProcessor(FrameProcessor):
             t.fire("vad_start")
         elif state in CONTINUATION_STATES:
             turn = t.turn
+            if turn != self._audio_turn:
+                # The agent started this turn itself (opening, unprompted speech):
+                # the user's speech starts it afresh, not the previous turn's audio.
+                self._turn_audio = bytearray()
+                self._audio_turn = turn
+                self._turn_start = self._seg_start
             self._flush_seq += 1
             self._trace.emit("continuation", reason="speech_before_reply_audio")
             t.fire("continuation")
@@ -166,7 +173,7 @@ class TurnProcessor(FrameProcessor):
     def _open_new_turn(self) -> None:
         self._flush_seq += 1
         self._turn_audio = bytearray()
-        self._tracker.new_turn()
+        self._audio_turn = self._tracker.new_turn()
         self._tracker.mark("turn_start")
 
     async def _on_vad_stop(self) -> None:

@@ -197,6 +197,14 @@ assistant `conversation.item.create`), and we speak it. We send
 the full text follows) and `external.reply.interrupted {item_id, heard}` when they cut a
 reply off. `VH_EXTERNAL_TIMEOUT_S` (default 600) bounds the wait for reply text.
 
+Unprompted speech in external mode (e.g. "the research is done, it's in the chat"):
+`{"type": "external.say", "text", "id"?}`, or streamed as `external.say.delta {id, delta}`
+then `external.say.done {id}`. We answer `external.say.queued {id}` and speak it as soon as
+the session is idle (never over the user, a turn waiting for its reply, or another
+reply), sending `external.say.started {id}` and the usual `response.*` events. It is
+interruptible like a reply: `external.say.interrupted {id, heard}`, or
+`external.say.cancelled {id}` if the user starts talking before it plays (not retried).
+
 Realtime audio goes out up to `VH_REALTIME_LEAD_S` (default 1.0) ahead of playback so
 network jitter doesn't starve the client's player; clients should stop playback on
 `input_audio_buffer.speech_started`. The mic is recorded next to the trace

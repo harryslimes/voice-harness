@@ -37,6 +37,8 @@ class AgentBridgeProcessor(FrameProcessor):
         self._trace = tracker.trace
         self._pumps: dict[int, asyncio.Task] = {}
         self._muted: set[int] = set()  # barged-in turns: keep draining, stop speaking
+        self._says: list[str] = []  # unprompted utterances waiting for the session to be idle
+        self._say_task: asyncio.Task | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -69,10 +71,33 @@ class AgentBridgeProcessor(FrameProcessor):
         self._tracker.fire("agent_opens")
         await self._start_turn(turn_id, self._bridge.opening)
 
+    async def _run_says(self) -> None:
+        """Speak queued unprompted utterances, each as a turn of the agent's own
+        started from IDLE: never over the user, a pending turn or another reply."""
+        while self._says:
+            while self._tracker.state is not State.IDLE:
+                await asyncio.sleep(0.05)
+            say_id = self._says.pop(0)
+            turn_id = self._tracker.new_turn()
+            if not self._bridge.bind_say(say_id, turn_id):
+                continue
+            self._trace.emit("agent_says", turn=turn_id, say_id=say_id)
+            self._tracker.fire("agent_says")
+            self._muted.discard(turn_id)
+            self._tracker.reply_finished.discard(turn_id)
+            self._tracker.heard[turn_id] = []
+            self._pumps[turn_id] = self.create_task(self._pump(turn_id), f"say-{turn_id}")
+
     def _handle_client_message(self, msg: object) -> None:
         """Client control messages. ``set_model`` switches the agent's model for
         the next turn; the conversation history carries over. ``set_voice`` is
         handled by the TTS service; agents that track their voice are told too."""
+        if (isinstance(msg, dict) and msg.get("type") == "agent_say" and msg.get("id")
+                and hasattr(self._bridge, "bind_say")):
+            self._says.append(str(msg["id"]))
+            if self._say_task is None or self._say_task.done():
+                self._say_task = self.create_task(self._run_says(), "agent-says")
+            return
         if isinstance(msg, dict) and msg.get("type") == "set_voice" and msg.get("voice"):
             if hasattr(self._bridge, "current_voice"):
                 self._bridge.current_voice = str(msg["voice"])[:200]

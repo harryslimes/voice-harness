@@ -72,3 +72,106 @@ async def test_whole_reply_as_assistant_item_and_interrupt_notice():
     assert await task == ["Hi! How can I help?"]
     await a.interrupted(2, "Hi!")
     assert sent[-1]["type"] == "external.reply.interrupted" and sent[-1]["heard"] == "Hi!"
+
+
+# ---- unprompted speech (external.say) -------------------------------------------------
+
+from fakes import run_session  # noqa: E402
+from pipecat.frames.frames import InputTransportMessageFrame  # noqa: E402
+
+from voice_harness.core.state import State  # noqa: E402
+
+
+class Ext(ExternalAgent):
+    """ExternalAgent with FakeAgent's bits the session runner reads."""
+
+    def __init__(self):
+        super().__init__(wait_s=5)
+        self.calls, self.seen = [], []
+
+        async def notify(ev, turn, **f):
+            self.seen.append((ev, f.get("say_id")))
+
+        self.notify = notify
+
+
+async def say(s, agent, say_id, text="", done=True):
+    if agent.say(say_id, text, done):
+        await s.feed.push_frame(InputTransportMessageFrame(message={"type": "agent_say", "id": say_id}))
+
+
+async def test_say_speaks_from_idle_with_no_user_turn():
+    agent = Ext()
+
+    async def script(s):
+        await s.pause(0.2)
+        await say(s, agent, "s1", "Your research is done. It's in the chat.")
+        await s.until(lambda: s.tracker.state is State.IDLE and s.tts.spoken)
+        await s.pause(0.3)
+
+    s = await run_session(script, agent=agent)
+    assert s.tts.spoken == ["Your research is done.", "It's in the chat."]
+    assert s.trace.transitions() == [
+        ("IDLE", "PROCESSING_AGENT", "agent_says"),
+        ("PROCESSING_AGENT", "GENERATING", "first_text"),
+        ("GENERATING", "SPEAKING", "bot_started"),
+        ("SPEAKING", "IDLE", "reply_done"),
+    ]
+    assert s.trace.of("agent_says")[0]["say_id"] == "s1"
+
+
+async def test_say_waits_for_a_pending_turn_to_finish():
+    agent = Ext()
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(State.PROCESSING_AGENT)
+        await say(s, agent, "s1", "Also, the build passed.")  # arrives while the turn waits
+        await s.pause(0.3)
+        assert not s.tts.spoken
+        agent.feed("Hi there.")
+        agent.finish()
+        await s.until(lambda: len(s.tts.spoken) == 2 and s.tracker.state is State.IDLE)
+        await s.pause(0.3)
+
+    s = await run_session(script, agent=agent)
+    assert s.tts.spoken == ["Hi there.", "Also, the build passed."]
+
+
+async def test_user_talking_before_a_say_plays_cancels_it_and_gets_a_fresh_turn():
+    agent = Ext()
+
+    async def script(s):
+        await s.say(0.8)  # turn 1: "one"
+        await s.until_state(State.PROCESSING_AGENT)
+        agent.feed("Ok.")
+        agent.finish()
+        await s.until(lambda: s.tracker.state is State.IDLE and s.tts.spoken)
+        await say(s, agent, "s1", done=False)  # streamed: no text yet
+        await s.until_state(State.PROCESSING_AGENT)
+        await s.say(0.8)  # the user talks first
+        await s.until(lambda: len(s.trace.of("bridge_send")) == 2)
+        await s.pause(0.2)
+
+    s = await run_session(script, agent=agent)
+    assert ("turn_cancelled", "s1") in agent.seen
+    # The new turn is only what the user just said, not turn 1's audio again.
+    assert s.trace.of("bridge_send")[-1]["text"] == "one"
+    assert agent.say("s1", "late") is None  # a cancelled say can't be fed
+
+
+async def test_serializer_say_messages():
+    a = ExternalAgent(wait_s=2)
+    s, sent = make(a)
+    frame = await s.deserialize(json.dumps({"type": "external.say", "text": "Done.", "id": "r1"}))
+    assert frame.message == {"type": "agent_say", "id": "r1"} and sent[-1] == {**sent[-1], "type": "external.say.queued", "id": "r1"}
+    # streamed: first delta queues it, later ones and done just add
+    frame = await s.deserialize(json.dumps({"type": "external.say.delta", "id": "r2", "delta": "One, "}))
+    assert frame.message["id"] == "r2"
+    assert await s.deserialize(json.dumps({"type": "external.say.delta", "id": "r2", "delta": "two."})) is None
+    assert await s.deserialize(json.dumps({"type": "external.say.done", "id": "r2"})) is None
+    assert a.bind_say("r2", 7)
+    assert await collect(a, 7) == ["One, ", "two."]
+    # the cut-off notice names the say, not a user item
+    await s.external_notify("interrupted", 7, heard="One,", say_id="r2")
+    assert sent[-1]["type"] == "external.say.interrupted" and sent[-1]["id"] == "r2" and sent[-1]["heard"] == "One,"
