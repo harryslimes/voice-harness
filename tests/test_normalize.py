@@ -62,3 +62,15 @@ def test_user_file_wins_and_reloads(tmp_path):
 def test_parse_reports_bad_lines():
     entries, problems = parse_pronunciations("a = b\nno equals here\n = empty\n# ok\n")
     assert entries == {"a": "b"} and len(problems) == 2
+
+
+def test_stray_full_stops_are_not_spoken():
+    # Mac trace 20261212-185610: the reply "Great. . Enjoy testing..." split into "Great."
+    # and ". Enjoy testing...", and OmniVoice said "dot".
+    assert normalize(". Enjoy testing the Mac server.") == "Enjoy testing the Mac server."
+    assert normalize("Great. . Enjoy it.") == "Great. Enjoy it."
+    assert normalize(" ?! Right.") == "Right."
+    assert normalize(".") == ""
+    assert normalize(".5 GB left") == ".5 gigabytes left"
+    assert normalize("...and then") == "...and then"
+    assert normalize("Wait... what?") == "Wait... what?"

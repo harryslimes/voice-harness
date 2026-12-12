@@ -221,9 +221,12 @@ def normalize(text: str, backend: str = "", pronunciations: Pronunciations | Non
     text = _EMOJI_RE.sub(" ", text)
     # tidy: spaces, space before punctuation, doubled commas, leading punctuation
     text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"([.!?])(\s+\.(?!\.))+(?=\s|$)", r"\1", text)  # "Great. . Enjoy" -> "Great. Enjoy"
     text = re.sub(r"\s+([,.!?;:])", r"\1", text)
     text = re.sub(r"([,;:])(\s*[,;:])+", r"\1", text)
-    text = re.sub(r"^[\s,;:]+", "", text).strip()
+    # a chunk must not start with punctuation: OmniVoice reads ". Enjoy" as "dot enjoy"
+    # (but keep ".5 GB" and "...")
+    text = re.sub(r"^(?:[\s,;:!?]|\.(?![\d.]))+", "", text).strip()
     return text if re.search(r"\w", text) else ""
 
 
