@@ -126,3 +126,7 @@ Stop and report after each step. Ask before installing system packages, using
 sudo, or touching other containers on this machine (`hermes-agent`,
 `hermes-webui`, `vllm-embeddings`, `tensorfold-dev` and `camofox` belong to
 other work).
+
+The live voice server (port 8770) is in daily use: don't restart it while developing.
+Develop in the `dev` worktree with its own instance on 8771 and deploy deliberately
+with `scripts/deploy.sh` (README, "Development").

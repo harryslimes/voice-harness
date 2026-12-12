@@ -147,6 +147,26 @@ uv run pytest -m 'not replay'
 uv run ruff check .
 ```
 
+### The live server is in use: develop on a dev instance, deploy on purpose
+
+The voice server on port 8770 (`voice-harness-serve`, run from `~/Projects/voice-harness`)
+is in use all day through the Orca plugin; every restart drops the owner's voice session.
+So:
+
+- **Never restart the live server while developing.** Work in the git worktree
+  `~/Projects/voice-harness-dev` (branch `dev`; `local.env`, `voices/`, `samples/`,
+  `state/`, `models/` are symlinks to the live checkout) and run its own instance:
+  `scripts/dev.sh` (systemd user unit `voice-harness-dev`, 127.0.0.1:8771, loopback only;
+  `scripts/dev.sh stop|logs`). It reuses the running model containers, so nothing extra
+  loads on the GPU. Restart the dev instance as often as you like.
+- **Deploy deliberately**, once a change is finished, committed on `dev` and tested on
+  the dev instance: `scripts/deploy.sh` fast-forwards the live checkout to `dev`, waits
+  until `GET /api/sessions` on 8770 reports no active session (live page or Realtime),
+  then restarts `voice-harness-serve` once. Say in the report when you deployed.
+- Model containers (`services/compose.yaml`) are shared by both instances; rebuilding or
+  recreating one interrupts both, so treat that as a deploy too (check `/api/sessions`).
+- The live checkout stays clean (`deploy.sh` refuses otherwise); don't edit it directly.
+
 ## Model services
 
 Parakeet STT and Kokoro TTS run as two local containers (compose project

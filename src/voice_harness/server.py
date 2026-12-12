@@ -46,6 +46,9 @@ SAMPLES = Path(os.environ.get("VH_SAMPLES_DIR", "samples"))
 TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
 # Realtime sessions: live partial transcripts every this many ms of speech (0 = off).
 REALTIME_PARTIAL_MS = int(os.environ.get("VH_REALTIME_PARTIAL_MS", "500"))
+# Sessions running now, by kind ("live" page, "realtime"): GET /api/sessions, used by
+# scripts/deploy.sh to restart the live server only when nobody is talking to it.
+ACTIVE_SESSIONS: dict[str, int] = {"live": 0, "realtime": 0}
 
 # Trace events forwarded to the browser (the rest stay in the file).
 CLIENT_EVENTS = {
@@ -268,6 +271,10 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
             raise HTTPException(404)
         return FileResponse(path, media_type="audio/wav")
 
+    @app.get("/api/sessions")
+    async def sessions():
+        return {"active": sum(ACTIVE_SESSIONS.values()), **ACTIVE_SESSIONS}
+
     @app.get("/api/voices")
     async def voices():
         """Voices from every TTS backend that is up (Kokoro, OmniVoice)."""
@@ -432,9 +439,12 @@ async def run_session(
     )
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
+    kind = "live" if realtime is None else "realtime"
+    ACTIVE_SESSIONS[kind] += 1
     try:
         await runner.run()
     finally:
+        ACTIVE_SESSIONS[kind] -= 1
         trace.emit("session_end")
         trace.close()
         if hasattr(serializer, "close"):
