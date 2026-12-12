@@ -220,3 +220,32 @@ async def test_agent_opens_the_session():
         ("SPEAKING", "IDLE", "reply_done"),
     ]
     assert not s.trace.of("state_ignored")
+
+
+async def test_echo_of_our_own_reply_is_not_a_turn():
+    # Phantom turn (trace 20261212-013041): the mic picked up the reply and it
+    # came back as the user's words. Same barge-in, but the transcript is the bot.
+    from voice_harness.core.stt import STTResult
+
+    long_reply = "This is a long answer. " * 6
+    barged = []
+
+    class EchoSTT(BurstSTT):
+        async def transcribe(self, pcm16):
+            r = await super().transcribe(pcm16)
+            return STTResult("is a long answer", 1.0, r.audio_ms) if barged else r
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(S.SPEAKING)
+        await s.pause(0.3)
+        barged.append(True)
+        await s.say(0.8)
+        await s.until(lambda: s.trace.of("interruption_discarded"), timeout=10)
+        await s.pause(0.2)
+
+    s = await run_session(script, stt=EchoSTT(), agent=FakeAgent(reply=lambda t: long_reply))
+    assert [e.get("filtered") for e in s.trace.of("stt_final")][-1] == "echo"
+    assert ("PROCESSING_STT", "IDLE", "empty_turn") in s.trace.transitions()
+    assert not s.trace.of("interruption_confirmed")
+    assert sends(s.agent) == [("send", 1, "one")]

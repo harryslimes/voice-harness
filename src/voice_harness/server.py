@@ -353,6 +353,7 @@ async def run_session(
             beta=bool(realtime.get("beta")),
             on_session=on_session,
             external=agent if agent_kind == "external" else None,
+            record_mic=trace_path.with_suffix(".mic.wav") if record else None,
         )
         if agent_kind == "external":
             agent.notify = serializer.external_notify

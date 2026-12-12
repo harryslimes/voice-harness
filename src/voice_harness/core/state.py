@@ -25,6 +25,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
+from voice_harness.core.echo import EchoGuard
 from voice_harness.debug.trace import Trace
 
 
@@ -78,6 +79,7 @@ class TurnStateTracker:
         # Reply bookkeeping shared by the agent bridge and playback observer.
         self.reply_finished: set[int] = set()  # turns whose reply text has all arrived
         self.heard: dict[int, list[str]] = {}  # text whose audio reached the output
+        self.echo = EchoGuard()  # our recent speech, to drop it if the mic picks it up
 
     # -- turn ids -------------------------------------------------------
     @property

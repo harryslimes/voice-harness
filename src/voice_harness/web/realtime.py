@@ -47,6 +47,7 @@ import json
 import os
 import time
 import uuid
+import wave
 from collections.abc import Awaitable, Callable
 
 from pipecat.audio.utils import create_stream_resampler
@@ -90,8 +91,15 @@ class RealtimeSerializer(FrameSerializer):
 
     def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
                  beta: bool = False, on_session: Callable[[dict], None] | None = None,
-                 external=None):
+                 external=None, record_mic=None):
         super().__init__()
+        # The mic as we received it (16 kHz), next to the trace, so a phantom turn can be listened to.
+        self._mic: wave.Wave_write | None = None
+        if record_mic is not None:
+            self._mic = wave.open(str(record_mic), "wb")  # noqa: SIM115 (closed in close())
+            self._mic.setnchannels(1)
+            self._mic.setsampwidth(2)
+            self._mic.setframerate(PIPELINE_IN_RATE)
         self._external = external  # bridges.external.ExternalAgent in ?agent=external mode
         self._item_by_turn: dict[int, str] = {}
         self._turn_by_item: dict[str, int] = {}
@@ -120,6 +128,11 @@ class RealtimeSerializer(FrameSerializer):
         if self._beta:
             type_ = BETA_NAMES.get(type_, type_)
         return json.dumps({"type": type_, "event_id": _id("event"), **fields}, ensure_ascii=False)
+
+    def close(self) -> None:
+        if self._mic is not None:
+            self._mic.close()
+            self._mic = None
 
     def session_created(self) -> str:
         return self._ev("session.created", session=self.session)
@@ -263,6 +276,8 @@ class RealtimeSerializer(FrameSerializer):
             pcm = pcm[: len(pcm) // 2 * 2]
             self._audio_ms += len(pcm) // 2 * 1000 // WIRE_RATE
             audio = await self._resampler.resample(pcm, WIRE_RATE, PIPELINE_IN_RATE)
+            if self._mic is not None:
+                self._mic.writeframes(audio)
             return InputAudioRawFrame(audio=audio, sample_rate=PIPELINE_IN_RATE, num_channels=1)
         if kind == "session.update":
             s = msg.get("session") or {}

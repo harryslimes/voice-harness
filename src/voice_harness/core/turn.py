@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, EndOfTurnState
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADState
@@ -90,6 +90,8 @@ class TurnProcessor(FrameProcessor):
         self._flushing = False
         self._deferred_eot: str | None = None  # end of turn decided while a stale flush ran
         self._pending_barge: int | None = None  # turn whose reply was cut off
+        self._seg_start = 0.0  # trace time the current speech segment began
+        self._turn_start = 0.0  # ... and the current turn's first segment
         self._tasks: set[asyncio.Task] = set()
 
     # -- frame entry ----------------------------------------------------
@@ -121,6 +123,7 @@ class TurnProcessor(FrameProcessor):
         if not self._speaking and vad_state == VADState.SPEAKING:
             self._speaking = True
             self._segment = bytearray(b"".join(self._preroll))
+            self._seg_start = self._trace.now() - self._vad.params.start_secs
             await self._on_vad_start()
         elif self._speaking and vad_state == VADState.QUIET:
             self._speaking = False
@@ -136,6 +139,7 @@ class TurnProcessor(FrameProcessor):
         state = t.state
         if state is State.IDLE:
             self._open_new_turn()
+            self._turn_start = self._seg_start
             t.fire("vad_start")
         elif state is State.PROCESSING_STT:
             self._flush_seq += 1  # any flush in flight is now stale
@@ -154,6 +158,7 @@ class TurnProcessor(FrameProcessor):
             t.fire("barge_in")
             await self.push_frame(BargeInFrame(turn_id=cut))
             self._open_new_turn()
+            self._turn_start = self._seg_start
             self._pending_barge = cut
             t.fire("user_speaking")
             await self.broadcast_interruption()
@@ -174,7 +179,7 @@ class TurnProcessor(FrameProcessor):
         self._tracker.fire("vad_stop")
 
         if seg_ms >= self._p.min_interim_ms:
-            self._spawn(self._interim(segment, self._tracker.turn), "interim")
+            self._spawn(self._interim(segment, self._tracker.turn, self._seg_start), "interim")
 
         state, metrics = await self._smart_turn.analyze_end_of_turn()
         complete = state == EndOfTurnState.COMPLETE
@@ -201,16 +206,18 @@ class TurnProcessor(FrameProcessor):
             smart_turn_wait_ms=self._tracker.since("last_vad_stop"),
             turn_audio_ms=len(self._turn_audio) // BYTES_PER_MS,
         )
-        self._spawn(self._flush(self._flush_seq, self._tracker.turn, bytes(self._turn_audio)), "flush")
+        self._spawn(
+            self._flush(self._flush_seq, self._tracker.turn, bytes(self._turn_audio), self._turn_start), "flush"
+        )
 
-    async def _flush(self, seq: int, turn: int, audio: bytes) -> None:
+    async def _flush(self, seq: int, turn: int, audio: bytes, started: float = 0.0) -> None:
         self._flushing = True
         try:
             audio_ms = len(audio) // BYTES_PER_MS
             if audio_ms < self._p.min_turn_audio_ms:
                 result = STTResult("", 0.0, audio_ms, filtered="too_short")
             else:
-                result = await self._stt.transcribe(audio)
+                result = self._echo_check(await self._stt.transcribe(audio), started)
         finally:
             self._flushing = False
         stale = seq != self._flush_seq
@@ -244,8 +251,8 @@ class TurnProcessor(FrameProcessor):
             self._tracker.fire("empty_turn", reason=result.filtered)
             await self._client({"type": "turn_empty", "reason": result.filtered, "turn": turn})
 
-    async def _interim(self, segment: bytes, turn: int) -> None:
-        result = await self._stt.transcribe(segment)
+    async def _interim(self, segment: bytes, turn: int, started: float = 0.0) -> None:
+        result = self._echo_check(await self._stt.transcribe(segment), started)
         # A segment transcribed after its turn was superseded must not touch
         # the current turn (Muse bug: late interims leaked into the next turn
         # and could falsely confirm a held-back interruption).
@@ -270,6 +277,12 @@ class TurnProcessor(FrameProcessor):
         cut, self._pending_barge = self._pending_barge, None
         self._trace.emit("interruption_confirmed" if confirmed else "interruption_discarded", interrupted_turn=cut)
         await self.push_frame(InterruptionResolvedFrame(turn_id=cut, confirmed=confirmed))
+
+    def _echo_check(self, result: STTResult, started: float) -> STTResult:
+        """Our own recent speech picked up by the mic is not a turn (core/echo.py)."""
+        if result.usable and self._tracker.echo.is_echo(result.text, started):
+            return replace(result, filtered="echo")
+        return result
 
     # -- helpers ----------------------------------------------------------
     async def _client(self, message: dict) -> None:

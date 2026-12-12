@@ -49,11 +49,13 @@ class PlaybackObserver(FrameProcessor):
         elif isinstance(frame, LLMFullResponseStartFrame):
             self._reset_reply()
             self._reply_turn = t.turn
+            t.echo.new_reply()
         elif isinstance(frame, TTSAudioRawFrame):
             self._audio_this_reply += len(frame.audio)
             self._audio_s += len(frame.audio) / 2 / frame.sample_rate
         elif isinstance(frame, TTSTextFrame) and direction == FrameDirection.DOWNSTREAM:
             self._chunks.append((self._text_offset, frame.text))
+            t.echo.sentence(self._text_offset, frame.text)
             self._trace.emit("tts_text", text=frame.text, at_s=round(self._text_offset, 2))
             self._text_offset = self._audio_s
         elif isinstance(frame, LLMFullResponseEndFrame):
@@ -65,6 +67,7 @@ class PlaybackObserver(FrameProcessor):
         elif isinstance(frame, BotStartedSpeakingFrame) and direction == FrameDirection.UPSTREAM:
             self._bot_speaking = True
             self._speaking_since = self._trace.now()
+            t.echo.playing(self._speaking_since, self._played_s)
             self._trace.emit("bot_started")
             if t.state in CONTINUATION_STATES:
                 t.fire("bot_started")
@@ -73,6 +76,7 @@ class PlaybackObserver(FrameProcessor):
             if self._speaking_since is not None:
                 self._played_s += self._trace.now() - self._speaking_since
                 self._speaking_since = None
+            t.echo.stopped(self._trace.now())
             self._trace.emit("bot_stopped")
             self._maybe_done()
         elif isinstance(frame, InterruptionFrame) and direction == FrameDirection.DOWNSTREAM:

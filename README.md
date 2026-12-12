@@ -197,6 +197,13 @@ assistant `conversation.item.create`), and we speak it. We send
 the full text follows) and `external.reply.interrupted {item_id, heard}` when they cut a
 reply off. `VH_EXTERNAL_TIMEOUT_S` (default 600) bounds the wait for reply text.
 
+Realtime audio goes out up to `VH_REALTIME_LEAD_S` (default 1.0) ahead of playback so
+network jitter doesn't starve the client's player; clients should stop playback on
+`input_audio_buffer.speech_started`. The mic is recorded next to the trace
+(`traces/session-<time>.mic.wav`, off with `VH_RECORD_AUDIO=0`). Transcripts that
+match what we were just playing (the mic hearing the speaker, `core/echo.py`) are
+dropped as `filtered: "echo"` and don't count as a turn or confirm a barge-in.
+
 Dictation: OpenAI-compatible `POST /v1/audio/transcriptions` (multipart `file`: wav,
 webm/opus, ogg, mp4/m4a, mp3, flac; `response_format` json | text | verbose_json)
 transcribes with Parakeet; long recordings are cut at pauses into ~30 s pieces.

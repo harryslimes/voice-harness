@@ -93,3 +93,19 @@ async def test_send_lead_runs_ahead_then_paces():
     for _ in range(10):  # the next 0.2 s is paced at real time
         await out._write_audio_sleep()
     assert 0.15 < time.monotonic() - t0 < 0.35
+
+
+async def test_mic_is_recorded_for_phantom_turn_forensics(tmp_path):
+    import wave
+
+    async def send(text):
+        pass
+
+    path = tmp_path / "s.mic.wav"
+    s = RealtimeSerializer(model="m", voice="v", send=send, record_mic=path)
+    pcm = b"\x00\x01" * 2400  # 100 ms at 24 kHz
+    for _ in range(3):
+        await s.deserialize(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+    s.close()
+    with wave.open(str(path)) as w:
+        assert w.getframerate() == 16000 and 0.25 < w.getnframes() / 16000 <= 0.3

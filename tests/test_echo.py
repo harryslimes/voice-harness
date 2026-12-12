@@ -1,0 +1,55 @@
+"""Echo guard (core/echo.py), with timings from a real phantom turn (trace 20261212-013041)."""
+
+from voice_harness.core.echo import EchoGuard
+
+REPLY = [
+    (0.0, "That one came through word for word, \"Samantha\" included."),
+    (3.17, "The mic is fine. I checked the recording: no distortion, very little background hiss, "
+           "and your voice at a sensible level, if slightly quiet."),
+    (11.24, "I also sent the same recording to your server's transcription separately, "
+            "and it came back word for word as well."),
+    (19.0, "Use it normally for a while and tell me if it still mishears you."),
+]
+
+
+def guard() -> EchoGuard:
+    g = EchoGuard()
+    g.new_reply()
+    for off, text in REPLY:
+        g.sentence(off, text)
+    g.playing(22.07)
+    g.stopped(27.44)  # barge-in (itself triggered by echo: empty transcript)
+    return g
+
+
+def test_bot_words_after_a_barge_in_are_echo():
+    # The client was still draining ~1 s of audio; the mic heard "No distortion." at 28.2 s.
+    assert guard().is_echo("No distortion.", 28.18)
+
+
+def test_short_answers_are_never_echo():
+    g = guard()
+    assert not g.is_echo("No.", 28.18)
+    assert not g.is_echo("Fine", 28.18)
+
+
+def test_real_speech_during_playback_is_not_echo():
+    assert not guard().is_echo("Okay, great. So I had another idea though.", 28.18)
+
+
+def test_quoting_the_bot_after_it_stopped_is_a_turn():
+    # Well after the reply ended (and the client's buffer drained), repeating it is the user talking.
+    assert not guard().is_echo("No distortion", 34.0)
+
+
+def test_only_sentences_near_the_playhead_count():
+    g = EchoGuard()
+    g.new_reply()
+    for off, text in REPLY:
+        g.sentence(off, text)
+    g.playing(100.0)  # still playing, never stopped
+    # 1 s in: the "use it normally" sentence (at 19 s) hasn't been sent to the speaker yet.
+    assert not g.is_echo("Use it normally for a while", 101.0)
+    assert g.is_echo("Use it normally for a while", 120.5)
+    # The first sentence is long gone by then.
+    assert not g.is_echo("That one came through word for word", 135.0)
