@@ -30,7 +30,10 @@ from fastapi.responses import JSONResponse, Response
 SAMPLE_RATE = 24000
 MODEL = os.getenv("OMNIVOICE_MODEL", "k2-fsa/OmniVoice")
 REVISION = os.getenv("OMNIVOICE_REVISION") or None
-FLASHINFER = os.getenv("OMNIVOICE_FLASHINFER", "1") == "1"
+# cuda (GB10 / NVIDIA), mps (Apple Silicon) or cpu; default: the best available.
+DEVICE = os.getenv("OMNIVOICE_DEVICE") or (
+    "cuda:0" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+FLASHINFER = os.getenv("OMNIVOICE_FLASHINFER", "1") == "1" and DEVICE.startswith("cuda")
 CUDA_GRAPH = os.getenv("OMNIVOICE_CUDA_GRAPH", "0") == "1"
 NUM_STEP = int(os.getenv("OMNIVOICE_STEPS", "16"))
 VOICES_DIR = Path(os.getenv("OMNIVOICE_VOICES", "/voices"))
@@ -67,8 +70,10 @@ def _load() -> None:
     global _model, _ready
     from omnivoice import OmniVoice
 
-    print(f"Loading {MODEL} (revision={REVISION}, num_step={NUM_STEP})", flush=True)
-    kwargs = {"device_map": "cuda:0", "dtype": torch.float16}
+    print(f"Loading {MODEL} (revision={REVISION}, num_step={NUM_STEP}, device={DEVICE})", flush=True)
+    dtype = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[
+        os.getenv("OMNIVOICE_DTYPE", "float32" if DEVICE == "cpu" else "float16")]
+    kwargs = {"device_map": DEVICE, "dtype": dtype}
     if REVISION:
         kwargs["revision"] = REVISION
     model = OmniVoice.from_pretrained(MODEL, **kwargs)
