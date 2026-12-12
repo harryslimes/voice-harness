@@ -34,15 +34,17 @@ class VoiceConfig:
     stt_url: str = "http://127.0.0.1:4224"
     tts_backends: dict[str, TTSBackend] = field(
         default_factory=lambda: {
-            "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2),
-            "omnivoice": TTSBackend("omnivoice", "http://127.0.0.1:4226", "auto", speed=1.0),
-            "voxcpm2": TTSBackend("voxcpm2", "http://127.0.0.1:4227", "clone:her", kind="voxcpm"),
+            "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2, title="Kokoro"),
+            "omnivoice": TTSBackend("omnivoice", "http://127.0.0.1:4226", "auto", speed=1.0,
+                                    title="OmniVoice"),
+            "voxcpm2": TTSBackend("voxcpm2", "http://127.0.0.1:4227", "clone:her", kind="voxcpm",
+                                  title="VoxCPM2"),
             "breeze": TTSBackend("breeze", "http://127.0.0.1:4228", "clone:her_soft", kind="voxcpm",
-                                  gen_speed=2.2),  # int4: 0.44x real time on GB10
+                                  gen_speed=2.2, title="Breeze TTS 2 (4-bit)"),  # int4: 0.44x real time on GB10
             "breeze16": TTSBackend("breeze16", "http://127.0.0.1:4229", "clone:her_soft", kind="voxcpm",
-                                    gen_speed=0.9),  # bf16: 1.1x real time
+                                    gen_speed=0.9, title="Breeze TTS 2 (bf16)"),  # bf16: 1.1x real time
             "voxcpm": TTSBackend("voxcpm", "http://127.0.0.1:8999", "her", kind="voxcpm",
-                                 label="Cloned: her (VoxCPM 1.5)"),
+                                 label="Cloned: her (VoxCPM 1.5)", title="VoxCPM 1.5"),
         }
     )
     tts_default: str = "kokoro|af_heart"

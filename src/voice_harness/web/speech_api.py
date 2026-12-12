@@ -164,7 +164,17 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
     async def speech_voices(request: Request):
         if (r := refused(request)) is not None:
             return r
-        return {"voices": await list_voices(backends), "default": default_voice}
+        voices = await list_voices(backends)
+        listed = {v["backend"] for v in voices}
+        engines = [{"id": b.name, "name": b.title or b.name, "available": b.name in listed,
+                    "default_voice": f"{b.name}|{b.default_voice}",
+                    "voices": sum(v["backend"] == b.name for v in voices)}
+                   for b in backends.values()]
+        want = request.query_params.get("backend")
+        if want:
+            voices = [v for v in voices if v["backend"] == want]
+            engines = [e for e in engines if e["id"] == want]
+        return {"voices": voices, "default": default_voice, "backends": engines}
 
     @app.post("/v1/audio/speech")
     async def speech(request: Request):

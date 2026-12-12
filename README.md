@@ -175,7 +175,9 @@ Optional voice backends (all selectable in the page's Voice dropdown):
 Other tools can speak with these voices through an OpenAI-compatible
 `POST /v1/audio/speech` on the voice server (`{"input", "voice", "response_format":
 "pcm"|"wav"}`; 16-bit mono 24 kHz, streamed for Breeze/VoxCPM; voice ids from
-`GET /v1/audio/voices`; optional bearer key `VH_SPEECH_API_KEY`). For Hermes Talk:
+`GET /v1/audio/voices`, which also lists `backends` — `{id, name, available,
+default_voice, voices}` per engine, for a model-then-voice picker — and takes
+`?backend=omnivoice` to list one engine; optional bearer key `VH_SPEECH_API_KEY`). For Hermes Talk:
 `TALK_VOICE_MODE=cascade TALK_CASCADE_TTS=openai TALK_CASCADE_OPENAI_BASE_URL=https://<host>:8770/v1`
 and the voice id as the voice.
 

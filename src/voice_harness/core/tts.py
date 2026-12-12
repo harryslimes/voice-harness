@@ -36,6 +36,7 @@ class TTSBackend:
     kind: str = "synthesize"  # "synthesize" (Kokoro/OmniVoice API) or "voxcpm"
     label: str = ""  # display name for a fixed-voice backend (voxcpm)
     gen_speed: float | None = None  # streaming backends: expected audio s per wall s (rate model prior)
+    title: str = ""  # display name of the engine, for voice pickers (GET /v1/audio/voices)
 
 
 # Learned generation speed per streaming backend, shared by all sessions in this

@@ -108,3 +108,29 @@ def test_split_quiet_cuts_long_audio():
     pcm[16000 * 28: 16000 * 28 + 1600] = 0  # a pause at 28 s
     pieces = speech_api.split_quiet(pcm)
     assert len(pieces) == 3 and abs(len(pieces[0]) / 16000 - 28.05) < 0.1 and sum(map(len, pieces)) == len(pcm)
+
+
+async def test_voices_grouped_by_backend_for_pickers(monkeypatch):
+    async def fake_list(backends):
+        return [{"id": "omnivoice|clone:samantha_02", "backend": "omnivoice", "description": "Cloned: samantha_02"},
+                {"id": "omnivoice|auto", "backend": "omnivoice", "description": "Auto"},
+                {"id": "kokoro|af_heart", "backend": "kokoro", "description": "Heart"}]
+
+    monkeypatch.setattr(speech_api, "list_voices", fake_list)
+    app = FastAPI()
+    speech_api.add_speech_api(app, {
+        "kokoro": TTSBackend("kokoro", "http://k", "af_heart", title="Kokoro"),
+        "omnivoice": TTSBackend("omnivoice", "http://o", "auto", title="OmniVoice"),
+        "breeze": TTSBackend("breeze", "http://b", "clone:her", kind="voxcpm", title="Breeze TTS 2 (4-bit)"),
+    }, "kokoro|af_heart")
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+    body = (await c.get("/v1/audio/voices")).json()
+    assert body["default"] == "kokoro|af_heart" and len(body["voices"]) == 3  # unchanged fields
+    assert body["backends"] == [
+        {"id": "kokoro", "name": "Kokoro", "available": True, "default_voice": "kokoro|af_heart", "voices": 1},
+        {"id": "omnivoice", "name": "OmniVoice", "available": True, "default_voice": "omnivoice|auto", "voices": 2},
+        {"id": "breeze", "name": "Breeze TTS 2 (4-bit)", "available": False, "default_voice": "breeze|clone:her",
+         "voices": 0},
+    ]
+    only = (await c.get("/v1/audio/voices", params={"backend": "omnivoice"})).json()
+    assert {v["backend"] for v in only["voices"]} == {"omnivoice"} and [b["id"] for b in only["backends"]] == ["omnivoice"]
