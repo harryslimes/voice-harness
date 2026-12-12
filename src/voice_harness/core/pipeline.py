@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import os
 from dataclasses import dataclass, field
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer
@@ -28,6 +30,28 @@ from voice_harness.core.turn import TurnParams, TurnProcessor
 from voice_harness.core.turn_analyzer import make_smart_turn
 
 
+def tts_backends_from_env(backends: dict[str, TTSBackend], env=None) -> dict[str, TTSBackend]:
+    """Apply VH_TTS_URLS ("name=url,..." moves a backend) and VH_TTS_EXTRA ("new=base@url,..."
+    adds a copy of backend ``base`` at ``url``, e.g. the PyTorch OmniVoice kept next to the MLX
+    one on a Mac: omnivoice-torch=omnivoice@http://127.0.0.1:4236)."""
+    env = os.environ if env is None else env
+    out = dict(backends)
+    for part in filter(None, (p.strip() for p in env.get("VH_TTS_URLS", "").split(","))):
+        name, _, url = part.partition("=")
+        if name.strip() not in out or not url.strip():
+            raise ValueError(f"VH_TTS_URLS: unknown backend or missing url in {part!r}")
+        out[name.strip()] = dataclasses.replace(out[name.strip()], url=url.strip().rstrip("/"))
+    for part in filter(None, (p.strip() for p in env.get("VH_TTS_EXTRA", "").split(","))):
+        name, _, rest = part.partition("=")
+        base, _, url = rest.partition("@")
+        name, base, url = name.strip(), base.strip(), url.strip().rstrip("/")
+        if not name or base not in out or not url:
+            raise ValueError(f"VH_TTS_EXTRA: expected new=base@url with a known base, got {part!r}")
+        b = out[base]
+        out[name] = dataclasses.replace(b, name=name, url=url, title=f"{b.title or b.name} ({name})")
+    return out
+
+
 @dataclass
 class VoiceConfig:
     """Defaults follow Muse's tuned voice_config.json."""
@@ -36,7 +60,7 @@ class VoiceConfig:
     # Cohere Transcribe 2 (services/stt-cohere, :4230) and Parakeet v2 (services/stt, :4224).
     stt_models: STTModels = field(default_factory=STTModels.from_env)
     tts_backends: dict[str, TTSBackend] = field(
-        default_factory=lambda: {
+        default_factory=lambda: tts_backends_from_env({
             "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2, title="Kokoro"),
             "omnivoice": TTSBackend("omnivoice", "http://127.0.0.1:4226", "auto", speed=1.0,
                                     title="OmniVoice"),
@@ -48,7 +72,7 @@ class VoiceConfig:
                                     gen_speed=0.9, title="Breeze TTS 2 (bf16)"),  # bf16: 1.1x real time
             "voxcpm": TTSBackend("voxcpm", "http://127.0.0.1:8999", "her", kind="voxcpm",
                                  label="Cloned: her (VoxCPM 1.5)", title="VoxCPM 1.5"),
-        }
+        })
     )
     tts_default: str = "kokoro|af_heart"
     vad: VADParams = field(
