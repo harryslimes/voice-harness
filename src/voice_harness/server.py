@@ -37,6 +37,7 @@ from voice_harness.bridges.base import AgentBridge
 from voice_harness.bridges.fake import FakeAgent
 from voice_harness.core.pipeline import VoiceConfig, build_pipeline, default_components
 from voice_harness.core.state import TurnStateTracker
+from voice_harness.core.stt_models import SwitchableSTT, UnknownSTTModel
 from voice_harness.core.turn import SETTING_KEYS, turn_settings
 from voice_harness.debug.trace import Trace
 from voice_harness.web.serializer import HarnessSerializer
@@ -91,7 +92,7 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
     from voice_harness.web.pronunciations import add_pronunciation_api
     from voice_harness.web.speech_api import add_speech_api
 
-    add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_url)
+    add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_models)
     add_pronunciation_api(app, cfg.tts_backends, cfg.tts_default)
 
     @app.middleware("http")
@@ -323,6 +324,17 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         # sounding like the reply (only near-verbatim 6+ word runs of it; core/echo.py).
         if q.get("aec"):
             turn["aec"] = q.get("aec")
+        # ?stt=<model id> (GET /v1/audio/transcription-models; also session.update
+        # session.audio.input.transcription.model)
+        stt = (q.get("stt") or "").strip() or None
+        try:
+            cfg.stt_models.resolve(stt)
+        except UnknownSTTModel as e:
+            await websocket.send_text(json.dumps({"type": "error", "error": {
+                "type": "invalid_request_error", "code": "unknown_transcription_model", "param": "stt",
+                "message": str(e)}}))
+            await websocket.close(code=1008)
+            return
         try:
             turn_settings(cfg.turn, turn)
         except ValueError as e:
@@ -331,7 +343,7 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
             await websocket.close(code=1008)
             return
         await run_session(websocket, kind, cfg, model=model, voice=voice,
-                          realtime={"beta": q.get("compat") == "beta", "turn": turn})
+                          realtime={"beta": q.get("compat") == "beta", "turn": turn, "stt": stt})
 
     return app
 
@@ -365,6 +377,7 @@ async def run_session(
     # The bot audio exactly as sent to the browser, next to the trace (VH_RECORD_AUDIO=0 to stop).
     record = trace_path.with_suffix(".wav") if os.environ.get("VH_RECORD_AUDIO", "1") == "1" else None
     agent = make_agent(agent_kind, model, cfg)
+    stt = SwitchableSTT(cfg.stt_models, (realtime or {}).get("stt"), trace=trace)
     turn_params = cfg.turn  # the live page: snappy defaults
     if realtime is not None:
         turn_params = turn_settings(dataclasses.replace(cfg.turn, partial_ms=REALTIME_PARTIAL_MS),
@@ -393,6 +406,7 @@ async def run_session(
             external=agent if agent_kind == "external" else None,
             record_mic=trace_path.with_suffix(".mic.wav") if record else None,
             turn_params=turn_params,
+            stt=stt,
         )
         if agent_kind == "external":
             agent.notify = serializer.external_notify
@@ -416,7 +430,7 @@ async def run_session(
         transport_out=transport.output(),
         bridge=agent,
         tracker=tracker,
-        components=(components := default_components(cfg, voice=voice, trace=trace)),
+        components=(components := default_components(cfg, voice=voice, trace=trace, stt=stt)),
         turn_params=turn_params,
     )
     if hasattr(agent, "current_voice"):

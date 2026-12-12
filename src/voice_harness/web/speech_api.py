@@ -40,6 +40,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pipecat.utils.text.transforms.strip_markdown import strip_markdown
 
 from voice_harness.core.normalize import speakable
+from voice_harness.core.stt_models import STTModels, UnknownSTTModel
 from voice_harness.core.tts import SAMPLE_RATE, TTSBackend, list_voices, parse_voice
 
 MAX_CHARS = 4096  # OpenAI's limit for one request
@@ -103,7 +104,8 @@ def _wav(pcm: bytes) -> bytes:
 
 
 def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice: str,
-                   stt_url: str = "http://127.0.0.1:4224") -> None:
+                   stt_models: STTModels | None = None) -> None:
+    stt_models = stt_models or STTModels.from_env()
     key = os.environ.get("VH_SPEECH_API_KEY", "").strip()
     http = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=3.0))
 
@@ -123,6 +125,11 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
             return JSONResponse({"error": {"message": "missing file"}}, status_code=400)
+        try:  # our model ids; OpenAI's own names (whisper-1, gpt-4o-transcribe, ...) mean the default
+            stt_url = stt_models.models[stt_models.resolve(form.get("model"))].url
+        except UnknownSTTModel as e:
+            return JSONResponse({"error": {"message": str(e), "type": "invalid_request_error",
+                                           "code": "unknown_transcription_model"}}, status_code=400)
         fmt = str(form.get("response_format") or "json")
         if fmt not in ("json", "text", "verbose_json"):
             return JSONResponse({"error": {"message": "response_format must be json, text or verbose_json"}},
@@ -160,6 +167,12 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
             return JSONResponse({"task": "transcribe", "language": "english", "duration": round(duration, 2),
                                  "text": text, "segments": segments}, headers=headers)
         return JSONResponse({"text": text}, headers=headers)
+
+    @app.get("/v1/audio/transcription-models")
+    async def transcription_models(request: Request):
+        if (r := refused(request)) is not None:
+            return r
+        return {"object": "list", "default": stt_models.default, "data": await stt_models.listing()}
 
     @app.get("/v1/audio/voices")
     async def speech_voices(request: Request):

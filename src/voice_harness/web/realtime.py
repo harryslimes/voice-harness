@@ -80,6 +80,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.serializers.base_serializer import FrameSerializer
 
+from voice_harness.core.stt_models import SwitchableSTT, UnknownSTTModel
 from voice_harness.core.turn import LIMITS, TurnParams, describe, turn_settings
 
 WIRE_RATE = 24000
@@ -89,7 +90,7 @@ PIPELINE_IN_RATE = 16000
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
     "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says", "stt_partial", "commit_ignored",
-    "turn_end", "stt_final", "interruption_confirmed",
+    "turn_end", "stt_final", "interruption_confirmed", "stt_fallback",
 }
 
 BETA_NAMES = {
@@ -164,8 +165,10 @@ class RealtimeSerializer(FrameSerializer):
 
     def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
                  beta: bool = False, on_session: Callable[[dict], None] | None = None,
-                 external=None, record_mic=None, turn_params: TurnParams | None = None):
+                 external=None, record_mic=None, turn_params: TurnParams | None = None,
+                 stt: SwitchableSTT | None = None):
         super().__init__()
+        self._stt = stt  # the connection's speech-to-text model (session.audio.input.transcription)
         self.turn_params = turn_params or TurnParams()  # patience / push to talk, as in effect
         # The mic as we received it (16 kHz), next to the trace, so a phantom turn can be listened to.
         self._mic: wave.Wave_write | None = None
@@ -192,6 +195,8 @@ class RealtimeSerializer(FrameSerializer):
             },
         }
         self.session["audio"]["input"]["turn_detection"] = self._turn_detection_view()
+        if stt is not None:
+            self.session["audio"]["input"]["transcription"] = {"model": stt.model}
         self._resp: dict | None = None  # the response being spoken
         self._user_item: str | None = None
         self._reply_done = False  # the agent's text for this turn is complete (often before audio starts)
@@ -335,6 +340,13 @@ class RealtimeSerializer(FrameSerializer):
                              item_id=self._next_user_item())]
         if ev == "barge_in":
             return self._cancelled()
+        if ev == "stt_fallback":  # the chosen model failed: this connection now uses the default
+            self.session["audio"]["input"]["transcription"] = {"model": e.get("model")}
+            return [self._ev("error", error={
+                "type": "server_error", "code": "transcription_model_failed", "param": e.get("failed"),
+                "message": f"speech-to-text model {e.get('failed')} failed ({e.get('error')}); "
+                           f"this connection now uses {e.get('model')}"}),
+                self._ev("session.updated", session=self.session)]
         if ev == "interruption_confirmed":  # external.reply.interrupted goes out for this item's speech
             self._interrupting.add(self._next_user_item())
             return []
@@ -454,6 +466,16 @@ class RealtimeSerializer(FrameSerializer):
                 else:
                     message["turn_settings"] = describe(self.turn_params)
                     self.session["audio"]["input"]["turn_detection"] = self._turn_detection_view()
+            # transcription model: GA session.audio.input.transcription, beta session.input_audio_transcription
+            tr = audio_in["transcription"] if "transcription" in audio_in else s.get("input_audio_transcription")
+            if isinstance(tr, dict) and "model" in tr and self._stt is not None:
+                try:
+                    self._stt.select(tr["model"])
+                except UnknownSTTModel as e:
+                    await self._send(self._ev("error", error={
+                        "type": "invalid_request_error", "code": "unknown_transcription_model",
+                        "param": "session.audio.input.transcription.model", "message": str(e)}))
+                self.session["audio"]["input"]["transcription"] = {"model": self._stt.model}
             if self._on_session is not None:
                 self._on_session(self.session)
             await self._send(self._ev("session.updated", session=self.session))

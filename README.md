@@ -184,10 +184,17 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 ./scripts/services.sh status | logs [stt|tts] | down
 ```
 
-Speech-to-text (live turns, Realtime and `/v1/audio/transcriptions`) goes to
-`VH_STT_URL`, default `http://127.0.0.1:4230`: Cohere Transcribe 2 (`services/stt-cohere`,
-English, verbatim, ~4.3 GB of GPU memory). `VH_STT_URL=http://127.0.0.1:4224` switches back
-to Parakeet. On the owner's speech it made about a quarter fewer word errors than Parakeet v2
+Speech-to-text models (live turns, Realtime and `/v1/audio/transcriptions`) are listed in
+`VH_STT_MODELS` (`id=url[=description]`, comma separated) with `VH_STT_DEFAULT`; without
+them: `cohere-2` = Cohere Transcribe 2 on :4230 (`services/stt-cohere`, English, verbatim,
+~4.3 GB of GPU memory; the default) and `parakeet-v2` on :4224. `GET
+/v1/audio/transcription-models` lists them (`{"object": "list", "default", "data": [{"id",
+"description", "default", "available"}]}`). Each Realtime connection picks one with `?stt=` or
+`session.update` `session.audio.input.transcription.model` (shown in `session.updated`); an
+unknown id is an `unknown_transcription_model` error (OpenAI's own names, e.g. `whisper-1`,
+mean the default). If a chosen model fails, the audio is retried on the default, the
+connection stays there, and the client gets `transcription_model_failed`. `/v1/audio/transcriptions`
+takes the same ids as `model`. On the owner's speech it made about a quarter fewer word errors than Parakeet v2
 and answers a typical turn in ~140 ms on an idle GB10 (~550 ms with two TTS engines busy).
 `COHERE_PRECISION=fp8` runs the encoder GEMMs in FP8 from the shipped `fp8_scales`; it is
 not the default: same errors on the known-text sets, but different (some worse) text on 6

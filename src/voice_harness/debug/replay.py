@@ -46,7 +46,7 @@ from voice_harness.core.frames import VoiceSwitchFrame
 from voice_harness.core.pipeline import Components, VoiceConfig, build_pipeline
 from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS
 from voice_harness.core.state import State, TurnStateTracker
-from voice_harness.core.stt import ParakeetSTT
+from voice_harness.core.stt_models import SwitchableSTT
 from voice_harness.core.turn import TurnParams
 from voice_harness.core.turn_analyzer import make_smart_turn
 from voice_harness.debug.trace import Trace
@@ -244,7 +244,7 @@ def replay_components(cfg: VoiceConfig | None = None) -> Components:
 
     cfg = cfg or VoiceConfig()
     return Components(
-        stt=ParakeetSTT(cfg.stt_url),
+        stt=SwitchableSTT(cfg.stt_models),
         tts=SilentTTS(),
         vad=SileroVADAnalyzer(params=cfg.vad),
         turn_analyzer=make_smart_turn(cfg.smart_turn),

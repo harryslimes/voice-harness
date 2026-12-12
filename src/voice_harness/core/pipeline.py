@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer
@@ -22,7 +21,8 @@ from voice_harness.core.agent import AgentBridgeProcessor
 from voice_harness.core.playback import PlaybackObserver
 from voice_harness.core.speech import SKIP_TEXT_TYPES, TTS_TEXT_TRANSFORMS, make_text_processor
 from voice_harness.core.state import TurnStateTracker
-from voice_harness.core.stt import ParakeetSTT, STTClient
+from voice_harness.core.stt import STTClient
+from voice_harness.core.stt_models import STTModels, SwitchableSTT
 from voice_harness.core.tts import HttpTTSService, TTSBackend
 from voice_harness.core.turn import TurnParams, TurnProcessor
 from voice_harness.core.turn_analyzer import make_smart_turn
@@ -32,9 +32,9 @@ from voice_harness.core.turn_analyzer import make_smart_turn
 class VoiceConfig:
     """Defaults follow Muse's tuned voice_config.json."""
 
-    # Speech-to-text service: Cohere Transcribe 2 (services/stt-cohere, :4230) by default;
-    # VH_STT_URL=http://127.0.0.1:4224 switches back to Parakeet (services/stt).
-    stt_url: str = field(default_factory=lambda: os.environ.get("VH_STT_URL", "http://127.0.0.1:4230"))
+    # Speech-to-text models (core/stt_models.py; VH_STT_MODELS / VH_STT_DEFAULT): by default
+    # Cohere Transcribe 2 (services/stt-cohere, :4230) and Parakeet v2 (services/stt, :4224).
+    stt_models: STTModels = field(default_factory=STTModels.from_env)
     tts_backends: dict[str, TTSBackend] = field(
         default_factory=lambda: {
             "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2, title="Kokoro"),
@@ -68,9 +68,10 @@ class Components:
     turn_analyzer: BaseTurnAnalyzer
 
 
-def default_components(cfg: VoiceConfig, *, voice: str | None = None, trace=None) -> Components:
+def default_components(cfg: VoiceConfig, *, voice: str | None = None, trace=None,
+                       stt: STTClient | None = None) -> Components:
     return Components(
-        stt=ParakeetSTT(cfg.stt_url),
+        stt=stt or SwitchableSTT(cfg.stt_models, trace=trace),
         tts=HttpTTSService(
             backends=cfg.tts_backends,
             voice=voice,

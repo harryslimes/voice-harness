@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from voice_harness.core.stt_models import STTModels
 from voice_harness.core.tts import TTSBackend
 from voice_harness.web import speech_api
 
@@ -90,7 +91,7 @@ async def test_transcription_decodes_webm(monkeypatch):
     monkeypatch.setattr(speech_api.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(stt), **kw))
     app = FastAPI()
     speech_api.add_speech_api(app, {"omnivoice": TTSBackend("omnivoice", "http://omni", "auto")}, "omnivoice|auto",
-                              "http://stt")
+                              STTModels.from_env({"VH_STT_MODELS": "cohere-2=http://stt"}))
     c = real(transport=httpx.ASGITransport(app=app), base_url="http://t")
     r = await c.post("/v1/audio/transcriptions", files={"file": ("a.webm", _webm_opus(), "audio/webm")},
                      data={"model": "whisper-1"})
