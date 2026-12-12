@@ -120,10 +120,33 @@ async def test_partials_become_append_only_deltas_of_agreed_words():
         await emit(s, sent, trace("stt_partial", text=text))
     deltas = [e for e in sent if e["type"] == "conversation.item.input_audio_transcription.delta"]
     assert all(d["item_id"] == item for d in deltas)
-    assert "".join(d["delta"] for d in deltas) == "I want to switch the"  # "model and" never agreed twice
+    # "switch" was sent before being revised; "do it" was seen once only
+    assert "".join(d["delta"] for d in deltas) == "I want to switch the model and"
     await emit(s, sent, trace("bridge_send", turn=1, text="I want to swap the model and do it"))
     done = [e for e in sent if e["type"] == "conversation.item.input_audio_transcription.completed"]
     assert done[-1]["item_id"] == item and done[-1]["transcript"] == "I want to swap the model and do it"
+
+
+async def test_partials_keep_coming_after_a_pause_revises_earlier_words():
+    # trace 20261212-151205: after a pause the re-transcription changed "Hmm" to "Mm"
+    # (and flipped between them, and the commas): deltas stopped for the rest of the turn.
+    s, sent, _ = make()
+    await emit(s, sent, trace("vad_start"))
+    item = sent[-1]["item_id"]
+    for text in ["Hmm, so what I do...", "Hmm, so what I did was I", "Hmm, so what I did was I said stop",
+                 "Hmm, so what I did was I said stop quick"]:
+        await emit(s, sent, trace("stt_partial", text=text))
+    await emit(s, sent, trace("vad_stop"))
+    await emit(s, sent, trace("vad_start"))  # same turn: speech_stopped / speech_started, same item
+    for text in ["Mm, so what I did was I said stop quick question and it did",
+                 "Mm, so, what I did was, I said stop quick question, and it did stop you",
+                 "Hmm, so what I did was I said stop quick question and it did stop you from talking",
+                 "Mm, so, what I did was I said stop quick question, and it did stop you from talking, but"]:
+        await emit(s, sent, trace("stt_partial", text=text))
+    deltas = [e for e in sent if e["type"] == "conversation.item.input_audio_transcription.delta"]
+    assert {d["item_id"] for d in deltas} == {item}
+    assert "".join(d["delta"] for d in deltas) == \
+        "Hmm, so what I did was I said stop quick question, and it did stop you from talking,"
 
 
 async def test_turn_detection_in_session_update():

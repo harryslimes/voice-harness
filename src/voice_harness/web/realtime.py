@@ -66,6 +66,7 @@ import time
 import uuid
 import wave
 from collections.abc import Awaitable, Callable
+from difflib import SequenceMatcher
 
 from pipecat.audio.utils import create_stream_resampler
 from pipecat.frames.frames import (
@@ -104,6 +105,23 @@ def _id(prefix: str) -> str:
 
 
 EAGERNESS = {"high": "snappy", "medium": "normal", "auto": "normal", "low": "patient"}
+
+
+def _norm(word: str) -> str:
+    return "".join(c for c in word.lower().replace("’", "'") if c.isalnum() or c == "'")
+
+
+def _after(sent: list[str], words: list[str]) -> int:
+    """Index in ``words`` just past the part that corresponds to ``sent`` (which the
+    re-transcription may have revised: words changed, added or dropped)."""
+    if not sent:
+        return 0
+    a_norm, b_norm = [_norm(w) for w in sent], [_norm(w) for w in words]
+    blocks = [b for b in SequenceMatcher(None, a_norm, b_norm, autojunk=False).get_matching_blocks() if b.size]
+    if not blocks:
+        return min(len(sent), len(words))
+    last = blocks[-1]
+    return min(len(words), last.b + last.size + (len(sent) - (last.a + last.size)))
 
 
 def turn_detection_settings(td) -> dict:
@@ -281,22 +299,30 @@ class RealtimeSerializer(FrameSerializer):
     def _partial(self, text: str) -> list[str]:
         """Append-only deltas from re-transcriptions that can revise earlier words:
         send the words that this partial and the previous one agree on (local
-        agreement), beyond what was already sent. .completed carries the final text."""
+        agreement), beyond what was already sent. .completed carries the final text.
+
+        Re-transcribing the whole turn often revises words already sent ("Hmm" ->
+        "Mm", "though," -> "though"), above all after a pause. Deltas can't take
+        those back, so they are not compared again: each partial is lined up with
+        what was sent, and only the words after it must agree (ignoring case and
+        punctuation)."""
         item = self._next_user_item()
         if item != self._partial_item:
             self._partial_item, self._partial_prev, self._partial_sent = item, [], []
         words = text.split()
-        agreed = []
-        for a, b in zip(self._partial_prev, words):
-            if a != b:
+        prev, self._partial_prev = self._partial_prev, words
+        sent = self._partial_sent
+        cur_tail = words[_after(sent, words):]
+        prev_tail = prev[_after(sent, prev):]
+        new = []
+        for a, b in zip(prev_tail, cur_tail):
+            if _norm(a) != _norm(b):
                 break
-            agreed.append(a)
-        self._partial_prev = words
-        if len(agreed) <= len(self._partial_sent) or agreed[: len(self._partial_sent)] != self._partial_sent:
-            return []  # nothing new is stable yet (or it contradicts what was sent: wait for .completed)
-        new = agreed[len(self._partial_sent):]
-        delta = (" " if self._partial_sent else "") + " ".join(new)
-        self._partial_sent = agreed
+            new.append(b)
+        if not new:
+            return []
+        delta = (" " if sent else "") + " ".join(new)
+        self._partial_sent = sent + new
         return [self._ev("conversation.item.input_audio_transcription.delta", item_id=item,
                          content_index=0, delta=delta)]
 
