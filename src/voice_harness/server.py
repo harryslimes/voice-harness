@@ -313,10 +313,15 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         # Turn patience / push to talk for this connection (core/turn.py; also session.update):
         #   ?patience=snappy|normal|patient  ?min_silence_ms=  ?max_silence_ms=  ?end_confidence=
         #   ?turn_detection=none  (push to talk: turns end on input_audio_buffer.commit)
+        #   ?aec=client  (the client cancels echo; see below)
         turn = {k: q.get(k) for k in ("patience", "min_silence_ms", "max_silence_ms", "end_confidence")
                 if q.get(k)}
         if q.get("turn_detection") == "none":
             turn["manual"] = True
+        # ?aec=client: the client runs its own echo canceller, so don't drop turns for
+        # sounding like the reply (only near-verbatim 6+ word runs of it; core/echo.py).
+        if q.get("aec"):
+            turn["aec"] = q.get("aec")
         try:
             turn_settings(cfg.turn, turn)
         except ValueError as e:

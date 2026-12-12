@@ -77,6 +77,10 @@ class TurnParams:
     # speech than this is the speaker leaking into the mic, a cough or a bump, not a
     # turn ("Rick already has": ~180 ms). A real "no"/"stop" is 250-400 ms.
     min_speech_near_playback_ms: int = 250
+    # The client cancels echo itself (?aec=client): don't judge turns by similarity to
+    # the reply or by being short near playback; drop only near-verbatim runs of 6+
+    # words of the reply that was playing (EchoGuard.exact_echo), traced as echo_dropped.
+    aec_client: bool = False
 
 
 # Named levels. snappy = today's defaults (VAD stop 0.2 s, Smart Turn 0.5, timeout 0.2 + 1.0 s).
@@ -103,6 +107,11 @@ def turn_settings(base: TurnParams, settings: dict) -> TurnParams:
             continue
         v = float(v)
         out[key] = min(max(v, lo), hi) if key == "end_confidence" else int(min(max(v, lo), hi))
+    aec = settings.get("aec")
+    if aec is not None:
+        if aec not in ("client", "none"):
+            raise ValueError("aec must be client or none")
+        out["aec_client"] = aec == "client"
     if "manual" in settings and settings["manual"] is not None:
         out["manual"] = bool(settings["manual"])
     p = replace(base, **out)
@@ -499,12 +508,21 @@ class TurnProcessor(FrameProcessor):
         await self.push_frame(InterruptionResolvedFrame(turn_id=cut, confirmed=confirmed))
 
     def _short_near_playback(self, speech_ms: float) -> bool:
-        return (not self._p.manual and self._turn_near
+        return (not self._p.manual and not self._p.aec_client and self._turn_near
                 and speech_ms < self._p.min_speech_near_playback_ms)
 
     def _echo_check(self, result: STTResult, started: float) -> STTResult:
         """Our own recent speech picked up by the mic is not a turn (core/echo.py)."""
-        if result.usable and self._tracker.echo.is_echo(result.text, started):
+        if not result.usable:
+            return result
+        echo = self._tracker.echo
+        if self._p.aec_client:
+            match = echo.exact_echo(result.text, started)
+            if match is None:
+                return result
+            self._trace.emit("echo_dropped", text=result.text, matched=match, aec="client")
+            return replace(result, filtered="echo")
+        if echo.is_echo(result.text, started):
             return replace(result, filtered="echo")
         return result
 

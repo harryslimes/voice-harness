@@ -276,6 +276,12 @@ dropped as `filtered: "echo"` and don't count as a turn or confirm a barge-in; s
 transcripts (up to 6 words) need only two consecutive matching words and half the words.
 A turn that starts while our audio plays (or within 1.5 s after) with under 250 ms of
 actual speech is dropped as `short_near_playback` (not in push to talk).
+Clients that cancel echo themselves (e.g. WebRTC AEC3 fed the audio they play) connect
+with `?aec=client`: then neither of those applies, since the user may well repeat the
+reply's words ("stop, quick question"); only a transcript that is a near-verbatim run of
+6+ words of the reply playing at that moment is dropped as echo (traced as `echo_dropped`).
+When a rejected turn had already cut a reply off (`external.reply.interrupted` was sent),
+its `...input_audio_transcription.failed` carries `"interrupted": true`.
 
 Everything spoken is normalised first (`core/normalize.py`): emoji dropped; symbols
 (→ & ± × ≈ ≤), percentages, temperatures, units (200ms, 16 GB), sizes (0.6B),

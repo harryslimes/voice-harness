@@ -11,6 +11,11 @@ time ``t``, the sentences that could have been audible at the client are those
 around position ``t - start`` (allowing for the client being behind us), as long
 as the reply hadn't stopped more than ``tail_s`` before. A transcript whose words
 mostly appear, in order, in those sentences is echo.
+
+When the client cancels echo itself (``?aec=client``), similarity is not enough:
+the user may well repeat the reply's words ("stop, quick question"). Then only
+``exact_echo`` applies: 6+ words in a row, near-verbatim, of a reply that was
+playing at the time.
 """
 
 from __future__ import annotations
@@ -92,6 +97,37 @@ class EchoGuard:
             if r.start is not None and r.start <= t and (r.stop is None or t <= r.stop + self.near_tail_s):
                 return True
         return False
+
+    def playing_at(self, t: float) -> list[str]:
+        """Sentences around the playhead of a reply that was playing at trace time t
+        (no tail after it stopped)."""
+        out: list[str] = []
+        for r in self._replies:
+            if r.start is None or t < r.start or (r.stop is not None and t > r.stop):
+                continue
+            pos = t - r.start
+            for i, (off, text) in enumerate(r.chunks):
+                end = r.chunks[i + 1][0] if i + 1 < len(r.chunks) else float("inf")
+                if off <= pos + self.ahead_s and end >= pos - self.lookback_s:
+                    out.append(text)
+        return out
+
+    def exact_echo(self, transcript: str, t: float, *, min_run: int = 6) -> str | None:
+        """For clients with their own echo canceller: the playing reply text the
+        transcript reproduces near-verbatim (min_run+ words in a row, and at most one
+        word in ten not matched), else None."""
+        said = words(transcript)
+        if len(said) < min_run:
+            return None
+        heard = [w for s in self.playing_at(t) for w in words(s)]
+        if not heard:
+            return None
+        blocks = SequenceMatcher(None, heard, said, autojunk=False).get_matching_blocks()
+        longest = max(blocks, key=lambda b: b.size)
+        matched = sum(b.size for b in blocks)
+        if longest.size >= min_run and matched >= len(said) - max(1, len(said) // 10):
+            return " ".join(heard[longest.a:longest.a + longest.size])
+        return None
 
     def is_echo(self, transcript: str, t: float) -> bool:
         said = words(transcript)

@@ -69,3 +69,23 @@ def test_short_muffled_fragment_is_echo():
     assert not g.is_echo("No, stop.", 139.0)  # a real interruption
     assert not g.is_echo("Wait, what about the arrow?", 139.0)
     assert g.near_playback(139.5) and not g.near_playback(141.0)
+
+
+def test_client_aec_drops_only_near_verbatim_runs_of_the_playing_reply():
+    # ?aec=client: the plugin cancels echo itself. A barge-in that repeats the reply's
+    # words is the user ("stop, quick question" was in the reply being spoken).
+    g = EchoGuard()
+    g.new_reply()
+    g.sentence(0.0, "If you want to stop, quick question first: should I keep the old config "
+                    "or replace it with the new one?")
+    g.playing(100.0)
+    assert g.is_echo("Stop, quick question.", 101.0)  # what the similarity filter did
+    assert g.exact_echo("Stop, quick question.", 101.0) is None  # under 6 words
+    assert g.exact_echo("No wait, keep the old config please", 101.0) is None  # 4 in a row
+    # 6+ words, near-verbatim, while it was playing: residual echo
+    assert g.exact_echo("should I keep the old config or replace it", 101.5) == \
+        "should i keep the old config or replace it"
+    assert g.exact_echo("should I keep the old config or replace this", 101.5)  # one word misheard
+    assert g.exact_echo("should I keep the old config or what do you think", 101.5) is None
+    g.stopped(104.0)
+    assert g.exact_echo("should I keep the old config or replace it", 104.5) is None  # no tail

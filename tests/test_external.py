@@ -242,3 +242,27 @@ async def test_committed_at_turn_end_and_failed_for_empty_turns():
     assert sent[-1]["type"] == "conversation.item.input_audio_transcription.failed" and sent[-1]["item_id"] == item2
     await ev("vad_start")
     assert sent[-1]["item_id"] not in (item, item2)  # the next turn is a new item
+
+
+async def test_failed_says_interrupted_when_the_turn_already_cut_a_reply_off():
+    a = ExternalAgent(wait_s=2)
+    s, sent = make(a)
+
+    async def ev(e, **f):
+        last = await s.serialize(OutputTransportMessageUrgentFrame(message={"type": "trace", "event": {"ev": e, **f}}))
+        if last:
+            sent.append(json.loads(last))
+
+    await ev("vad_start")
+    await ev("turn_end", reason="smart_turn")
+    await ev("stt_final", text="", filtered="empty")
+    assert sent[-1]["type"] == "conversation.item.input_audio_transcription.failed"
+    assert "interrupted" not in sent[-1]
+    await ev("vad_start")
+    item = sent[-1]["item_id"]
+    await ev("interruption_confirmed", interrupted_turn=1)  # external.reply.interrupted went out
+    await ev("turn_end", reason="smart_turn")
+    await ev("stt_final", text="stop, quick question", filtered="echo")
+    assert sent[-1]["type"] == "conversation.item.input_audio_transcription.failed"
+    assert sent[-1]["item_id"] == item and sent[-1]["interrupted"] is True
+    assert sent[-1]["error"]["code"] == "echo"

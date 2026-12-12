@@ -47,7 +47,9 @@ Server -> client events sent:
       on; .completed has the final text, which may differ, so show that once it arrives
   input_audio_buffer.committed  as soon as the user's turn ends (before transcription); then
   conversation.item.created (user), conversation.item.input_audio_transcription.completed,
-  or ...input_audio_transcription.failed if the turn had no usable speech
+  or ...input_audio_transcription.failed if the turn had no usable speech (error.code: empty,
+      filler, echo, too_short, short_near_playback); "interrupted": true on it when that
+      speech had already cut a reply off (external.reply.interrupted was sent)
   response.created, response.output_item.added, response.content_part.added,
   response.output_audio.delta, response.output_audio_transcript.delta,
   response.output_audio.done, response.output_audio_transcript.done,
@@ -86,7 +88,7 @@ PIPELINE_IN_RATE = 16000
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
     "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says", "stt_partial", "commit_ignored",
-    "turn_end", "stt_final",
+    "turn_end", "stt_final", "interruption_confirmed",
 }
 
 BETA_NAMES = {
@@ -179,6 +181,7 @@ class RealtimeSerializer(FrameSerializer):
         # Live partials for the user item being spoken: words two consecutive
         # partials agree on are sent as transcription.delta, never taken back.
         self._committed: set[str] = set()  # user items already sent input_audio_buffer.committed
+        self._interrupting: set[str] = set()  # user items whose speech cut a reply off (confirmed)
         self._partial_item: str | None = None
         self._partial_prev: list[str] = []
         self._partial_sent: list[str] = []
@@ -305,6 +308,9 @@ class RealtimeSerializer(FrameSerializer):
                              item_id=self._next_user_item())]
         if ev == "barge_in":
             return self._cancelled()
+        if ev == "interruption_confirmed":  # external.reply.interrupted goes out for this item's speech
+            self._interrupting.add(self._next_user_item())
+            return []
         if ev == "agent_says":
             self._reply_done = False
             return [self._ev("external.say.started", id=e.get("say_id"))]
@@ -331,9 +337,12 @@ class RealtimeSerializer(FrameSerializer):
             return out
         if ev == "stt_final" and e.get("filtered") and not e.get("stale") and self._user_item in self._committed:
             iid, self._user_item = self._user_item, None  # nothing usable was said: this item ends here
-            return [self._ev("conversation.item.input_audio_transcription.failed", item_id=iid, content_index=0,
-                             error={"type": "transcription_error", "code": e["filtered"],
-                                    "message": "no usable speech in the turn (empty, filler, echo or too short)"})]
+            failed = {"item_id": iid, "content_index": 0,
+                      "error": {"type": "transcription_error", "code": e["filtered"],
+                                "message": "no usable speech in the turn (empty, filler, echo or too short)"}}
+            if iid in self._interrupting:  # it already cut a reply off: the client may want to say sorry
+                failed["interrupted"] = True
+            return [self._ev("conversation.item.input_audio_transcription.failed", **failed)]
         if ev == "bridge_send":
             self._reply_done = False
             iid, self._user_item = self._next_user_item(), None

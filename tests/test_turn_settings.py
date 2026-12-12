@@ -29,6 +29,10 @@ def test_levels_and_explicit_values_and_limits():
     with pytest.raises(ValueError):
         turn_settings(TurnParams(), {"patience": "glacial"})
     assert set(PATIENCE) == {"snappy", "normal", "patient"}
+    assert turn_settings(TurnParams(), {"aec": "client"}).aec_client
+    assert not turn_settings(TurnParams(aec_client=True), {"aec": "none"}).aec_client
+    with pytest.raises(ValueError):
+        turn_settings(TurnParams(), {"aec": "browser"})
 
 
 async def pause_then_more(s):

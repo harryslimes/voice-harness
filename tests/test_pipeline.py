@@ -299,3 +299,34 @@ async def test_short_speech_during_playback_is_not_a_turn():
     assert s.trace.of("stt_final")[-1]["filtered"] == "short_near_playback"
     assert not s.trace.of("interruption_confirmed")
     assert sends(s.agent) == [("send", 1, "one")]
+
+
+async def test_client_aec_keeps_a_barge_in_that_repeats_the_reply():
+    # ?aec=client (the Orca plugin runs WebRTC AEC3): the same barge-in as above,
+    # whose words are in the reply, is the user, and so is a short one near playback.
+    from voice_harness.core.stt import STTResult
+    from voice_harness.core.turn import TurnParams
+
+    long_reply = "This is a long answer. " * 6
+    barged = []
+
+    class EchoSTT(BurstSTT):
+        async def transcribe(self, pcm16):
+            r = await super().transcribe(pcm16)
+            return STTResult("is a long answer", 1.0, r.audio_ms) if barged else r
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(S.SPEAKING)
+        await s.pause(0.3)
+        barged.append(True)
+        await s.say(0.8)
+        await s.until(lambda: len(sends(s.agent)) == 2, timeout=10)
+        await s.pause(0.2)
+
+    s = await run_session(script, stt=EchoSTT(), agent=FakeAgent(reply=lambda t: long_reply),
+                          turn_params=TurnParams(aec_client=True))
+    assert [e.get("filtered") for e in s.trace.of("stt_final")] == [None, None]
+    assert s.trace.of("interruption_confirmed")
+    assert sends(s.agent) == [("send", 1, "one"), ("send", 2, "is a long answer")]
+    assert not s.trace.of("echo_dropped")
