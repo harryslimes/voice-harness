@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
+import json
 import os
 import time
 from pathlib import Path
@@ -35,12 +37,15 @@ from voice_harness.bridges.base import AgentBridge
 from voice_harness.bridges.fake import FakeAgent
 from voice_harness.core.pipeline import VoiceConfig, build_pipeline, default_components
 from voice_harness.core.state import TurnStateTracker
+from voice_harness.core.turn import turn_settings
 from voice_harness.debug.trace import Trace
 from voice_harness.web.serializer import HarnessSerializer
 
 STATIC = Path(__file__).parent / "web" / "static"
 SAMPLES = Path(os.environ.get("VH_SAMPLES_DIR", "samples"))
 TRACE_DIR = Path(os.environ.get("VH_TRACE_DIR", "traces"))
+# Realtime sessions: live partial transcripts every this many ms of speech (0 = off).
+REALTIME_PARTIAL_MS = int(os.environ.get("VH_REALTIME_PARTIAL_MS", "500"))
 
 # Trace events forwarded to the browser (the rest stay in the file).
 CLIENT_EVENTS = {
@@ -296,8 +301,22 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         voice = (q.get("voice") or "").strip()[:200] or None
         # ?agent=external: the client writes the replies; otherwise the server's agent.
         kind = "external" if q.get("agent") == "external" else (agent_kind if agent_kind != "audition" else "openai")
+        # Turn patience / push to talk for this connection (core/turn.py; also session.update):
+        #   ?patience=snappy|normal|patient  ?min_silence_ms=  ?max_silence_ms=  ?end_confidence=
+        #   ?turn_detection=none  (push to talk: turns end on input_audio_buffer.commit)
+        turn = {k: q.get(k) for k in ("patience", "min_silence_ms", "max_silence_ms", "end_confidence")
+                if q.get(k)}
+        if q.get("turn_detection") == "none":
+            turn["manual"] = True
+        try:
+            turn_settings(cfg.turn, turn)
+        except ValueError as e:
+            await websocket.send_text(json.dumps({"type": "error", "error": {
+                "type": "invalid_request_error", "code": "invalid_turn_settings", "message": str(e)}}))
+            await websocket.close(code=1008)
+            return
         await run_session(websocket, kind, cfg, model=model, voice=voice,
-                          realtime={"beta": q.get("compat") == "beta"})
+                          realtime={"beta": q.get("compat") == "beta", "turn": turn})
 
     return app
 
@@ -331,6 +350,10 @@ async def run_session(
     # The bot audio exactly as sent to the browser, next to the trace (VH_RECORD_AUDIO=0 to stop).
     record = trace_path.with_suffix(".wav") if os.environ.get("VH_RECORD_AUDIO", "1") == "1" else None
     agent = make_agent(agent_kind, model, cfg)
+    turn_params = cfg.turn  # the live page: snappy defaults
+    if realtime is not None:
+        turn_params = turn_settings(dataclasses.replace(cfg.turn, partial_ms=REALTIME_PARTIAL_MS),
+                                    realtime.get("turn") or {})
     if realtime is None:
         serializer = HarnessSerializer(
             record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
@@ -354,6 +377,7 @@ async def run_session(
             on_session=on_session,
             external=agent if agent_kind == "external" else None,
             record_mic=trace_path.with_suffix(".mic.wav") if record else None,
+            turn_params=turn_params,
         )
         if agent_kind == "external":
             agent.notify = serializer.external_notify
@@ -378,7 +402,7 @@ async def run_session(
         bridge=agent,
         tracker=tracker,
         components=(components := default_components(cfg, voice=voice, trace=trace)),
-        turn_params=cfg.turn,
+        turn_params=turn_params,
     )
     if hasattr(agent, "current_voice"):
         agent.current_voice = components.tts.voice_spec

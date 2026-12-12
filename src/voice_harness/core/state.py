@@ -52,6 +52,11 @@ TRANSITIONS: dict[tuple[State, str], State] = {
     (S.IDLE, "agent_opens"): S.PROCESSING_AGENT,  # the agent speaks first (bridge.opening)
     (S.IDLE, "agent_says"): S.PROCESSING_AGENT,  # unprompted speech (bridge.bind_say)
     (S.PROCESSING_STT, "empty_turn"): S.IDLE,
+    (S.IDLE, "commit"): S.PROCESSING_STT,  # push to talk: the client ends the turn
+    (S.LISTENING, "commit"): S.PROCESSING_STT,
+    (S.PROCESSING_STT, "commit"): S.PROCESSING_STT,
+    (S.LISTENING, "cleared"): S.IDLE,  # push to talk: input_audio_buffer.clear
+    (S.PROCESSING_STT, "cleared"): S.IDLE,
     (S.PROCESSING_AGENT, "continuation"): S.LISTENING,
     (S.GENERATING, "continuation"): S.LISTENING,
     (S.PROCESSING_AGENT, "first_text"): S.GENERATING,

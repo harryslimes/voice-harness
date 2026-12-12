@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, EndOfTurnState
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADState
@@ -41,6 +41,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InputTransportMessageFrame,
     OutputTransportMessageUrgentFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
@@ -55,11 +56,62 @@ from voice_harness.core.state import CONTINUATION_STATES, State, TurnStateTracke
 from voice_harness.core.stt import BYTES_PER_MS, STTClient, STTResult
 
 
+MANUAL_MAX_MS = 120_000  # push to talk: uncommitted audio kept at most
+
+
 @dataclass
 class TurnParams:
     preroll_ms: int = 500  # audio kept from before VAD fired (covers start_secs)
     min_turn_audio_ms: int = 500  # shorter turns are dropped as "too_short"
     min_interim_ms: int = 500  # shorter segments get no interim transcript
+    # Live partials: while the user is speaking, re-transcribe the turn so far every
+    # partial_ms of new audio (0 = off). At most one in flight; a tick that comes
+    # while one is still running is skipped. Traced as "stt_partial".
+    partial_ms: int = 0
+    # Turn patience (None = the analyzers' own behaviour, the live page's "snappy").
+    # Silences are total silence after speech ends.
+    min_silence_ms: int | None = None  # a turn may not end sooner (>= the VAD's stop_secs)
+    max_silence_ms: int | None = None  # ... and ends regardless after this much silence
+    end_confidence: float | None = None  # Smart Turn probability needed to end at a pause
+    manual: bool = False  # push to talk: turns end only on commit() (turn_detection: none)
+
+
+# Named levels. snappy = today's defaults (VAD stop 0.2 s, Smart Turn 0.5, timeout 0.2 + 1.0 s).
+PATIENCE: dict[str, dict] = {
+    "snappy": {"min_silence_ms": 200, "end_confidence": 0.5, "max_silence_ms": 1200},
+    "normal": {"min_silence_ms": 500, "end_confidence": 0.65, "max_silence_ms": 2000},
+    "patient": {"min_silence_ms": 900, "end_confidence": 0.8, "max_silence_ms": 3500},
+}
+LIMITS = {"min_silence_ms": (200, 5000), "max_silence_ms": (200, 10000), "end_confidence": (0.05, 0.99)}
+
+
+def turn_settings(base: TurnParams, settings: dict) -> TurnParams:
+    """Apply {"patience", "min_silence_ms", "max_silence_ms", "end_confidence", "manual"}
+    (any subset; a level first, explicit values on top) to ``base``, clamped to LIMITS."""
+    out: dict = {}
+    level = settings.get("patience")
+    if level is not None:
+        if level not in PATIENCE:
+            raise ValueError(f"patience must be one of {', '.join(PATIENCE)}")
+        out.update(PATIENCE[level])
+    for key, (lo, hi) in LIMITS.items():
+        v = settings.get(key)
+        if v is None:
+            continue
+        v = float(v)
+        out[key] = min(max(v, lo), hi) if key == "end_confidence" else int(min(max(v, lo), hi))
+    if "manual" in settings and settings["manual"] is not None:
+        out["manual"] = bool(settings["manual"])
+    p = replace(base, **out)
+    if p.min_silence_ms is not None and p.max_silence_ms is not None and p.max_silence_ms < p.min_silence_ms:
+        p = replace(p, max_silence_ms=p.min_silence_ms)
+    return p
+
+
+def describe(p: TurnParams) -> dict:
+    """The patience fields of ``p`` (for session.updated / traces)."""
+    return {f.name: getattr(p, f.name) for f in fields(p)
+            if f.name in ("min_silence_ms", "max_silence_ms", "end_confidence", "manual")}
 
 
 class TurnProcessor(FrameProcessor):
@@ -91,6 +143,13 @@ class TurnProcessor(FrameProcessor):
         self._flushing = False
         self._deferred_eot: str | None = None  # end of turn decided while a stale flush ran
         self._pending_barge: int | None = None  # turn whose reply was cut off
+        self._quiet_ms = 0.0  # silence since the last vad_stop
+        self._end_pending: str | None = None  # turn judged over; waiting for min_silence_ms
+        self._timed_out = False  # max_silence_ms already fired for this silence
+        self._manual_buf = bytearray()  # push to talk: everything since the last commit/clear
+        self._committed = False  # push to talk: this turn was committed, its flush is running
+        self._partial_busy = False
+        self._since_partial = 0  # bytes of speech since the last partial started
         self._seg_start = 0.0  # trace time the current speech segment began
         self._turn_start = 0.0  # ... and the current turn's first segment
         self._tasks: set[asyncio.Task] = set()
@@ -101,11 +160,46 @@ class TurnProcessor(FrameProcessor):
         self._vad.set_sample_rate(setup.audio_in_sample_rate)
         self._smart_turn.set_sample_rate(setup.audio_in_sample_rate)
         self._smart_turn.update_vad_start_secs(self._vad.params.start_secs)
+        # We time the end-of-turn silence ourselves (TurnParams.max_silence_ms): the
+        # analyzer's own timer stops counting once its model says "complete", which a
+        # stricter end_confidence may overrule.
+        self._analyzer_stop_ms = float(getattr(self._smart_turn, "_stop_ms", 1000.0))
+        if hasattr(self._smart_turn, "_stop_ms"):
+            self._smart_turn._stop_ms = 1e12
+
+    @property
+    def params(self) -> TurnParams:
+        return self._p
+
+    def apply_settings(self, settings: dict) -> TurnParams:
+        """Change patience / push-to-talk mid-session (Realtime session.update)."""
+        was_manual = self._p.manual
+        self._p = turn_settings(self._p, settings)
+        if was_manual and not self._p.manual:
+            # back to automatic turns: an open, uncommitted turn keeps what was said so far
+            if self._tracker.state in (State.LISTENING, State.PROCESSING_STT) and not self._committed:
+                self._turn_audio.extend(self._manual_buf)
+            self._manual_buf = bytearray()
+        self._trace.emit("turn_settings", **describe(self._p))
+        return self._p
+
+    def _vad_stop_ms(self) -> float:
+        return self._vad.params.stop_secs * 1000
+
+    def _min_silence(self) -> float:
+        return self._p.min_silence_ms if self._p.min_silence_ms is not None else self._vad_stop_ms()
+
+    def _max_silence(self) -> float:
+        if self._p.max_silence_ms is not None:
+            return self._p.max_silence_ms
+        return self._vad_stop_ms() + self._analyzer_stop_ms
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
             await self._on_audio(frame.audio)
+        elif isinstance(frame, InputTransportMessageFrame) and isinstance(frame.message, dict):
+            await self._on_client_message(frame.message)
         elif isinstance(frame, (EndFrame, CancelFrame)):
             for task in list(self._tasks):
                 task.cancel()
@@ -119,6 +213,12 @@ class TurnProcessor(FrameProcessor):
             self._preroll_bytes -= len(self._preroll.popleft())
         if self._segment is not None:
             self._segment.extend(audio)
+        if self._p.manual:
+            self._manual_buf.extend(audio)
+            if len(self._manual_buf) > MANUAL_MAX_MS * BYTES_PER_MS:
+                del self._manual_buf[: len(self._manual_buf) - MANUAL_MAX_MS * BYTES_PER_MS]
+        if self._segment is not None:
+            self._maybe_partial(len(audio))
 
         vad_state = await self._vad.analyze_audio(audio)
         if not self._speaking and vad_state == VADState.SPEAKING:
@@ -130,14 +230,30 @@ class TurnProcessor(FrameProcessor):
             self._speaking = False
             await self._on_vad_stop()
 
-        if self._smart_turn.append_audio(audio, self._speaking) == EndOfTurnState.COMPLETE:
+        self._smart_turn.append_audio(audio, self._speaking)  # its buffer; its timeout is ours (setup)
+        if self._speaking or self._p.manual:
+            return
+        self._quiet_ms += len(audio) / BYTES_PER_MS
+        silence = self._vad_stop_ms() + self._quiet_ms
+        if self._end_pending is not None and silence >= self._min_silence():
+            reason, self._end_pending = self._end_pending, None
+            self._end_of_turn(reason)
+        elif (not self._timed_out and self._tracker.state is State.PROCESSING_STT
+              and silence >= self._max_silence()):
+            self._timed_out = True
+            self._end_pending = None
             self._end_of_turn("smart_turn_timeout")
 
     async def _on_vad_start(self) -> None:
         t = self._tracker
         self._deferred_eot = None
+        self._end_pending = None
+        self._timed_out = False
+        self._quiet_ms = 0.0
         self._trace.emit("vad_start", state=t.state.value)
         state = t.state
+        if self._p.manual and self._committed and state is State.PROCESSING_STT:
+            return  # push to talk: the committed turn is being transcribed; this is the next one's audio
         if state is State.IDLE:
             self._open_new_turn()
             self._turn_start = self._seg_start
@@ -160,6 +276,8 @@ class TurnProcessor(FrameProcessor):
             # Drop any reply audio synthesized but not yet played.
             await self.broadcast_interruption()
         elif state is State.SPEAKING:
+            if self._p.manual:
+                self._manual_buf = bytearray(self._segment or b"")  # the new turn starts here
             cut = t.turn
             self._trace.emit("barge_in", interrupted_turn=cut)
             t.fire("barge_in")
@@ -170,7 +288,67 @@ class TurnProcessor(FrameProcessor):
             t.fire("user_speaking")
             await self.broadcast_interruption()
 
+    def _maybe_partial(self, nbytes: int) -> None:
+        if not self._p.partial_ms or not self._speaking:
+            return
+        self._since_partial += nbytes
+        if self._since_partial < self._p.partial_ms * BYTES_PER_MS or self._partial_busy:
+            return
+        self._since_partial = 0
+        self._partial_busy = True
+        live = self._manual_buf if self._p.manual else (self._segment or b"")
+        audio = bytes(self._turn_audio) + bytes(live)
+        self._spawn(self._partial(audio, self._tracker.turn, self._turn_start), "partial")
+
+    # -- push to talk (manual turns) ---------------------------------------
+    async def _on_client_message(self, msg: dict) -> None:
+        kind = msg.get("type")
+        if isinstance(msg.get("turn_settings"), dict):  # Realtime session.update (any message type)
+            self.apply_settings(msg["turn_settings"])
+        if kind == "turn_commit" and self._p.manual:
+            self.commit()
+        elif kind == "turn_clear" and self._p.manual:
+            self.clear()
+
+    def commit(self) -> bool:
+        """End the user's turn now (input_audio_buffer.commit). False if there was nothing to commit."""
+        t = self._tracker
+        audio_ms = (len(self._turn_audio) + len(self._manual_buf)) // BYTES_PER_MS
+        if t.state not in (State.IDLE, State.LISTENING, State.PROCESSING_STT) or self._committed or not audio_ms:
+            self._trace.emit("commit_ignored", state=t.state.value,
+                             reason="empty" if not audio_ms else "no_open_turn")
+            return False
+        if t.state is State.IDLE:
+            self._open_new_turn()
+            self._turn_start = self._trace.now() - len(self._manual_buf) / BYTES_PER_MS / 1000
+        self._turn_audio.extend(self._manual_buf)
+        self._manual_buf = bytearray()
+        t.fire("commit")
+        self._committed = True
+        self._end_of_turn("commit")
+        return True
+
+    def clear(self) -> None:
+        """Drop the uncommitted audio (input_audio_buffer.clear); an open turn is abandoned."""
+        self._manual_buf = bytearray()
+        t = self._tracker
+        if t.state in (State.LISTENING, State.PROCESSING_STT) and not self._committed:
+            self._flush_seq += 1
+            self._turn_audio = bytearray()
+            t.fire("cleared")
+        self._trace.emit("turn_cleared")
+
+    async def _partial(self, audio: bytes, turn: int, started: float) -> None:
+        try:
+            result = self._echo_check(await self._stt.transcribe(audio), started)
+        finally:
+            self._partial_busy = False
+        if turn != self._tracker.turn or not result.usable or self._tracker.state is not State.LISTENING:
+            return  # superseded, empty/filler/echo, or the turn already ended
+        self._trace.emit("stt_partial", turn=turn, text=result.text, ms=result.ms, audio_ms=result.audio_ms)
+
     def _open_new_turn(self) -> None:
+        self._since_partial = 0
         self._flush_seq += 1
         self._turn_audio = bytearray()
         self._audio_turn = self._tracker.new_turn()
@@ -179,24 +357,39 @@ class TurnProcessor(FrameProcessor):
     async def _on_vad_stop(self) -> None:
         segment = bytes(self._segment or b"")
         self._segment = None
-        self._turn_audio.extend(segment)
+        self._quiet_ms = 0.0
+        manual = self._p.manual
+        if not manual:
+            self._turn_audio.extend(segment)
         seg_ms = len(segment) // BYTES_PER_MS
         self._trace.emit("vad_stop", segment_ms=seg_ms, turn_audio_ms=len(self._turn_audio) // BYTES_PER_MS)
+        if manual and self._tracker.state is not State.LISTENING:
+            return  # push to talk, after a commit or during a reply: no turn bookkeeping
         self._tracker.mark("last_vad_stop")
         self._tracker.fire("vad_stop")
 
         if seg_ms >= self._p.min_interim_ms:
             self._spawn(self._interim(segment, self._tracker.turn, self._seg_start), "interim")
+        if manual:
+            return  # push to talk: the client ends the turn (commit)
 
         state, metrics = await self._smart_turn.analyze_end_of_turn()
-        complete = state == EndOfTurnState.COMPLETE
+        prob = getattr(metrics, "probability", None)
+        if self._p.end_confidence is not None and prob is not None:
+            complete = prob >= self._p.end_confidence
+        else:
+            complete = state == EndOfTurnState.COMPLETE
         self._trace.emit(
             "smart_turn",
             complete=complete,
-            prob=_round(getattr(metrics, "probability", None), 3),
+            prob=_round(prob, 3),
             infer_ms=_round(getattr(metrics, "inference_time_ms", None), 1),
         )
-        if complete:
+        if not complete:
+            return
+        if self._min_silence() > self._vad_stop_ms():
+            self._end_pending = "smart_turn"  # _on_audio ends it once the silence is long enough
+        else:
             self._end_of_turn("smart_turn")
 
     # -- end of turn: whole-turn transcription ---------------------------
@@ -246,6 +439,7 @@ class TurnProcessor(FrameProcessor):
                 self._end_of_turn(reason)
             return
 
+        self._committed = False
         if result.usable:
             await self._resolve_barge(confirmed=True)
             self._tracker.mark("turn_sent")

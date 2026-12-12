@@ -13,7 +13,9 @@ Client -> server events handled:
   session.update                  instructions are added to the agent's voice prompt;
                                   a voice id switches the voice. Answers session.updated.
   input_audio_buffer.append       microphone audio
-  input_audio_buffer.clear/commit acknowledged (our VAD decides turns)
+  input_audio_buffer.clear/commit acknowledged; with turn_detection null / {"type": "none"}
+      (push to talk) commit ends the user's turn and clear drops the audio since the last commit
+  session.update turn_detection: patience per connection, see turn_detection_settings()
   response.cancel, conversation.item.truncate
                                   acknowledged (we detect barge-in ourselves and cut
                                   the agent's turn back to what was played)
@@ -38,6 +40,9 @@ Unprompted speech (no user turn needed), spoken once the session is idle:
 Server -> client events sent:
   session.created / session.updated, error
   input_audio_buffer.speech_started / speech_stopped / committed
+  conversation.item.input_audio_transcription.delta  live partials while the user speaks
+      (VH_REALTIME_PARTIAL_MS, 0 = off): append-only, only words two re-transcriptions agree
+      on; .completed has the final text, which may differ, so show that once it arrives
   conversation.item.created (user), conversation.item.input_audio_transcription.completed
   response.created, response.output_item.added, response.content_part.added,
   response.output_audio.delta, response.output_audio_transcript.delta,
@@ -68,13 +73,15 @@ from pipecat.frames.frames import (
 )
 from pipecat.serializers.base_serializer import FrameSerializer
 
+from voice_harness.core.turn import TurnParams, describe, turn_settings
+
 WIRE_RATE = 24000
 PIPELINE_IN_RATE = 16000
 
 # Trace events the realtime serializer needs (run_session echoes these to it).
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
-    "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says",
+    "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says", "stt_partial", "commit_ignored",
 }
 
 BETA_NAMES = {
@@ -89,6 +96,40 @@ def _id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:20]}"
 
 
+EAGERNESS = {"high": "snappy", "medium": "normal", "auto": "normal", "low": "patient"}
+
+
+def turn_detection_settings(td) -> dict:
+    """OpenAI turn_detection -> core.turn settings.
+    None / {"type": "none"}: push to talk (turns end on input_audio_buffer.commit).
+    {"type": "server_vad", "silence_duration_ms"}: minimum silence before a turn may end.
+    {"type": "semantic_vad", "eagerness": high|medium|auto|low}: snappy|normal|normal|patient.
+    Our additions, in either: "patience" (snappy|normal|patient), "min_silence_ms",
+    "max_silence_ms", "end_confidence"."""
+    if td is None:
+        return {"manual": True}
+    if not isinstance(td, dict):
+        raise TypeError("turn_detection must be an object or null")
+    kind = td.get("type") or "server_vad"
+    if kind == "none":
+        return {"manual": True}
+    if kind not in ("server_vad", "semantic_vad"):
+        raise ValueError(f"unsupported turn_detection type {kind!r}")
+    out: dict = {"manual": False}
+    if kind == "semantic_vad" and td.get("eagerness") is not None:
+        if td["eagerness"] not in EAGERNESS:
+            raise ValueError("eagerness must be low, medium, high or auto")
+        out["patience"] = EAGERNESS[td["eagerness"]]
+    if td.get("patience") is not None:
+        out["patience"] = td["patience"]
+    if td.get("silence_duration_ms") is not None:
+        out["min_silence_ms"] = td["silence_duration_ms"]
+    for k in ("min_silence_ms", "max_silence_ms", "end_confidence"):
+        if td.get(k) is not None:
+            out[k] = td[k]
+    return out
+
+
 class RealtimeSerializer(FrameSerializer):
     """Translates between OpenAI Realtime events and the pipeline's frames.
 
@@ -97,8 +138,9 @@ class RealtimeSerializer(FrameSerializer):
 
     def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
                  beta: bool = False, on_session: Callable[[dict], None] | None = None,
-                 external=None, record_mic=None):
+                 external=None, record_mic=None, turn_params: TurnParams | None = None):
         super().__init__()
+        self.turn_params = turn_params or TurnParams()  # patience / push to talk, as in effect
         # The mic as we received it (16 kHz), next to the trace, so a phantom turn can be listened to.
         self._mic: wave.Wave_write | None = None
         if record_mic is not None:
@@ -123,17 +165,31 @@ class RealtimeSerializer(FrameSerializer):
                 "output": {"format": {"type": "audio/pcm", "rate": WIRE_RATE}, "voice": voice},
             },
         }
+        self.session["audio"]["input"]["turn_detection"] = self._turn_detection_view()
         self._resp: dict | None = None  # the response being spoken
         self._user_item: str | None = None
         self._reply_done = False  # the agent's text for this turn is complete (often before audio starts)
         self._speaking_user = False
         self._audio_ms = 0  # input audio received, for audio_start_ms / audio_end_ms
+        # Live partials for the user item being spoken: words two consecutive
+        # partials agree on are sent as transcription.delta, never taken back.
+        self._partial_item: str | None = None
+        self._partial_prev: list[str] = []
+        self._partial_sent: list[str] = []
 
     # ---- helpers -------------------------------------------------------------------------
     def _ev(self, type_: str, **fields) -> str:
         if self._beta:
             type_ = BETA_NAMES.get(type_, type_)
         return json.dumps({"type": type_, "event_id": _id("event"), **fields}, ensure_ascii=False)
+
+    def _turn_detection_view(self) -> dict | None:
+        """session.audio.input.turn_detection as in effect: None for push to talk."""
+        if self.turn_params.manual:
+            return None
+        d = describe(self.turn_params)
+        d.pop("manual")
+        return {"type": "server_vad", **{k: v for k, v in d.items() if v is not None}}
 
     def close(self) -> None:
         if self._mic is not None:
@@ -213,6 +269,28 @@ class RealtimeSerializer(FrameSerializer):
         self._user_item = self._user_item or _id("item")
         return self._user_item
 
+    def _partial(self, text: str) -> list[str]:
+        """Append-only deltas from re-transcriptions that can revise earlier words:
+        send the words that this partial and the previous one agree on (local
+        agreement), beyond what was already sent. .completed carries the final text."""
+        item = self._next_user_item()
+        if item != self._partial_item:
+            self._partial_item, self._partial_prev, self._partial_sent = item, [], []
+        words = text.split()
+        agreed = []
+        for a, b in zip(self._partial_prev, words):
+            if a != b:
+                break
+            agreed.append(a)
+        self._partial_prev = words
+        if len(agreed) <= len(self._partial_sent) or agreed[: len(self._partial_sent)] != self._partial_sent:
+            return []  # nothing new is stable yet (or it contradicts what was sent: wait for .completed)
+        new = agreed[len(self._partial_sent):]
+        delta = (" " if self._partial_sent else "") + " ".join(new)
+        self._partial_sent = agreed
+        return [self._ev("conversation.item.input_audio_transcription.delta", item_id=item,
+                         content_index=0, delta=delta)]
+
     def _on_trace(self, e: dict) -> list[str]:
         ev = e.get("ev")
         if ev == "vad_start" and self._resp is None and not self._speaking_user:
@@ -228,6 +306,13 @@ class RealtimeSerializer(FrameSerializer):
             self._speaking_user = False
             return [self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms,
                              item_id=self._next_user_item())]
+        if ev == "commit_ignored":
+            return [self._ev("error", error={
+                "type": "invalid_request_error", "code": "input_audio_buffer_commit_empty",
+                "message": "nothing to commit" if e.get("reason") == "empty"
+                else "a turn is already being answered; commit again after it, or speak to continue it"})]
+        if ev == "stt_partial":
+            return self._partial(e.get("text") or "")
         if ev == "bridge_send":
             self._reply_done = False
             iid, self._user_item = self._next_user_item(), None
@@ -293,22 +378,39 @@ class RealtimeSerializer(FrameSerializer):
             if isinstance(s.get("instructions"), str):
                 self.session["instructions"] = s["instructions"]
             voice = (((s.get("audio") or {}).get("output") or {}).get("voice")) or s.get("voice")
-            frame = None
+            message: dict = {"type": "session_update"}
             if isinstance(voice, str) and "|" in voice:
                 self.session["audio"]["output"]["voice"] = voice
-                frame = InputTransportMessageFrame(message={"type": "set_voice", "voice": voice})
+                message = {"type": "set_voice", "voice": voice}
+            audio_in = (s.get("audio") or {}).get("input") or {}
+            td_given = "turn_detection" in audio_in or "turn_detection" in s
+            if td_given:
+                td = audio_in["turn_detection"] if "turn_detection" in audio_in else s["turn_detection"]
+                try:
+                    settings = turn_detection_settings(td)
+                    self.turn_params = turn_settings(self.turn_params, settings)
+                except (ValueError, TypeError) as e:
+                    await self._send(self._ev("error", error={"type": "invalid_request_error",
+                                                              "code": "invalid_turn_detection", "message": str(e)}))
+                else:
+                    message["turn_settings"] = describe(self.turn_params)
+                    self.session["audio"]["input"]["turn_detection"] = self._turn_detection_view()
             if self._on_session is not None:
                 self._on_session(self.session)
             await self._send(self._ev("session.updated", session=self.session))
-            return frame
+            return InputTransportMessageFrame(message=message) if len(message) > 1 else None
         if kind == "input_audio_buffer.clear":
             await self._send(self._ev("input_audio_buffer.cleared"))
+            if self.turn_params.manual:
+                return InputTransportMessageFrame(message={"type": "turn_clear"})
         elif kind == "conversation.item.truncate":
             await self._send(self._ev("conversation.item.truncated", item_id=msg.get("item_id"),
                                         content_index=msg.get("content_index", 0),
                                         audio_end_ms=msg.get("audio_end_ms", 0)))
+        elif kind == "input_audio_buffer.commit" and self.turn_params.manual:
+            return InputTransportMessageFrame(message={"type": "turn_commit"})  # push to talk: end the turn
         elif kind in ("input_audio_buffer.commit", "response.cancel", "response.create"):
-            pass  # turns are decided by our VAD + Smart Turn; barge-in is detected server side
+            pass  # server_vad: turns are decided by our VAD + Smart Turn; barge-in is detected server side
         elif kind in ("external.reply.delta", "external.reply.done") and self._external is not None:
             await self._external_reply(msg.get("item_id"), str(msg.get("delta") or ""),
                                        done=kind == "external.reply.done")

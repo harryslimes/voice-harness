@@ -249,3 +249,24 @@ async def test_echo_of_our_own_reply_is_not_a_turn():
     assert ("PROCESSING_STT", "IDLE", "empty_turn") in s.trace.transitions()
     assert not s.trace.of("interruption_confirmed")
     assert sends(s.agent) == [("send", 1, "one")]
+
+
+async def test_live_partials_while_speaking_and_bounded():
+    from voice_harness.core.turn import TurnParams
+
+    slow = BurstSTT(delay=lambda ms, n: 0.7)  # slower than the 0.3 s tick: ticks get skipped
+
+    async def script(s):
+        await s.say(2.5)
+        await s.until(lambda: s.agent.calls)
+        await s.pause(0.2)
+
+    s = await run_session(script, stt=slow, turn_params=TurnParams(partial_ms=300))
+    partials = s.trace.of("stt_partial")
+    assert partials and all(p["turn"] == 1 and p["text"] == "one" for p in partials)
+    assert partials[-1]["t"] < s.trace.of("stt_final")[0]["t"]
+    # one in flight at a time: 2.5 s of speech at 0.3 s ticks would be 8 requests; 0.7 s each allows ~3
+    assert len(slow.calls) - 2 <= 4  # minus the interim and the final
+
+    s = await run_session(script)  # default: off
+    assert not s.trace.of("stt_partial")

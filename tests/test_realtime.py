@@ -109,3 +109,54 @@ async def test_mic_is_recorded_for_phantom_turn_forensics(tmp_path):
     s.close()
     with wave.open(str(path)) as w:
         assert w.getframerate() == 16000 and 0.25 < w.getnframes() / 16000 <= 0.3
+
+
+async def test_partials_become_append_only_deltas_of_agreed_words():
+    s, sent, _ = make()
+    await emit(s, sent, trace("vad_start"))
+    item = sent[-1]["item_id"]
+    for text in ["I want", "I want to", "I want to switch the", "I want to switch the model and",
+                 "I want to swap the model and do it"]:  # the last one revises "switch"
+        await emit(s, sent, trace("stt_partial", text=text))
+    deltas = [e for e in sent if e["type"] == "conversation.item.input_audio_transcription.delta"]
+    assert all(d["item_id"] == item for d in deltas)
+    assert "".join(d["delta"] for d in deltas) == "I want to switch the"  # "model and" never agreed twice
+    await emit(s, sent, trace("bridge_send", turn=1, text="I want to swap the model and do it"))
+    done = [e for e in sent if e["type"] == "conversation.item.input_audio_transcription.completed"]
+    assert done[-1]["item_id"] == item and done[-1]["transcript"] == "I want to swap the model and do it"
+
+
+async def test_turn_detection_in_session_update():
+    s, sent, _ = make()
+    created = json.loads(s.session_created())["session"]["audio"]["input"]["turn_detection"]
+    assert created["type"] == "server_vad"
+
+    async def update(td):
+        return await s.deserialize(json.dumps({"type": "session.update",
+                                               "session": {"audio": {"input": {"turn_detection": td}}}}))
+
+    frame = await update(None)  # push to talk
+    assert frame.message["turn_settings"]["manual"] is True
+    assert sent[-1]["type"] == "session.updated" and sent[-1]["session"]["audio"]["input"]["turn_detection"] is None
+    commit = await s.deserialize(json.dumps({"type": "input_audio_buffer.commit"}))
+    assert commit.message == {"type": "turn_commit"}
+    clear = await s.deserialize(json.dumps({"type": "input_audio_buffer.clear"}))
+    assert clear.message == {"type": "turn_clear"} and sent[-1]["type"] == "input_audio_buffer.cleared"
+
+    frame = await update({"type": "semantic_vad", "eagerness": "low"})
+    td = sent[-1]["session"]["audio"]["input"]["turn_detection"]
+    assert frame.message["turn_settings"]["manual"] is False
+    assert (td["min_silence_ms"], td["end_confidence"], td["max_silence_ms"]) == (900, 0.8, 3500)
+    assert await s.deserialize(json.dumps({"type": "input_audio_buffer.commit"})) is None  # automatic again
+
+    await update({"type": "server_vad", "silence_duration_ms": 700, "end_confidence": 0.7})
+    td = sent[-1]["session"]["audio"]["input"]["turn_detection"]
+    assert (td["min_silence_ms"], td["end_confidence"]) == (700, 0.7)
+    await update({"type": "none"})
+    assert sent[-1]["session"]["audio"]["input"]["turn_detection"] is None
+
+    await update({"type": "semantic_vad", "eagerness": "sometimes"})
+    assert any(e["type"] == "error" and e["error"]["code"] == "invalid_turn_detection" for e in sent)
+
+    await emit(s, sent, trace("commit_ignored", reason="empty"))
+    assert sent[-1]["error"]["code"] == "input_audio_buffer_commit_empty"

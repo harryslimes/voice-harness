@@ -152,6 +152,7 @@ async def run_session(
     smart_turn: ScriptedSmartTurn | None = None,
     tts: SilentTTS | None = None,
     trace_path=None,
+    turn_params=None,
 ) -> Session:
     components = Components(
         stt=stt or BurstSTT(),
@@ -161,5 +162,6 @@ async def run_session(
     )
 
     return await _run_session(
-        script, components=components, agent=agent, trace=Trace(trace_path), session_cls=Session
+        script, components=components, agent=agent, trace=Trace(trace_path), session_cls=Session,
+        turn_params=turn_params,
     )

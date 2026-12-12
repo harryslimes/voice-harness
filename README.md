@@ -213,6 +213,26 @@ reply), sending `external.say.started {id}` and the usual `response.*` events. I
 interruptible like a reply: `external.say.interrupted {id, heard}`, or
 `external.say.cancelled {id}` if the user starts talking before it plays (not retried).
 
+Turn-taking per Realtime connection (the live page keeps its snappy defaults):
+`?patience=snappy|normal|patient`, or explicit `?min_silence_ms=` (200–5000: a turn may not
+end sooner), `?end_confidence=` (0.05–0.99: Smart Turn probability needed to end at a pause)
+and `?max_silence_ms=` (200–10000: end regardless after this much silence); silences are
+total silence after speech. Levels: snappy 200/0.5/1200, normal 500/0.65/2000, patient
+900/0.8/3500. The same in `session.update` under `audio.input.turn_detection`:
+`{"type": "semantic_vad", "eagerness": "high|medium|auto|low"}` (snappy|normal|normal|patient),
+`{"type": "server_vad", "silence_duration_ms"}` (= min_silence_ms), plus `patience`,
+`min_silence_ms`, `max_silence_ms`, `end_confidence` in either. Resuming before the reply
+plays still continues the same turn. Push to talk: `turn_detection: null` (or
+`{"type": "none"}`, or `?turn_detection=none`): turns end only on
+`input_audio_buffer.commit` (everything since the last commit is transcribed) and
+`input_audio_buffer.clear` drops it; VAD still drives transcription, the echo filter and
+barge-in. `session.updated` shows the settings in effect.
+
+Live partial transcripts: while the user speaks, the turn so far is re-transcribed every
+`VH_REALTIME_PARTIAL_MS` (default 500, 0 = off; at most one in flight) and sent as
+`conversation.item.input_audio_transcription.delta` (append-only: only words two
+re-transcriptions agree on); `.completed` carries the final text.
+
 Realtime audio goes out up to `VH_REALTIME_LEAD_S` (default 1.0) ahead of playback so
 network jitter doesn't starve the client's player; clients should stop playback on
 `input_audio_buffer.speech_started`. The mic is recorded next to the trace
