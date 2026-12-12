@@ -1,4 +1,12 @@
-"""Parakeet TDT STT server (ONNX Runtime via onnx-asr).
+"""Speech-to-text server: Parakeet-TDT-family models on ONNX Runtime via onnx-asr.
+
+STT_MODEL picks the model (default below; anything else is refused at start):
+  parakeet-tdt-0.6b-v2   NVIDIA Parakeet TDT 0.6B v2, English (onnx-asr hub export)
+  parakeet-tdt-0.6b-v3   the same, v3, 25 European languages (onnx-asr hub export)
+  transcribepsy2-0.6b    QVAC TranscribePsy2-0.6B, a fine-tune of v3 (verbatim mode),
+                         exported locally by scripts/export_transcribepsy2.sh into
+                         STT_MODEL_DIR (mounted from models/stt/ by compose)
+PARAKEET_ONNX_MODEL (an onnx-asr model name) still works and overrides STT_MODEL.
 
 POST /transcribe  body: raw PCM16 16 kHz mono, or a WAV file
                   -> {"text", "duration_seconds", "infer_ms"}
@@ -24,7 +32,29 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 SAMPLE_RATE = 16000
-MODEL_NAME = os.getenv("PARAKEET_ONNX_MODEL", "nemo-parakeet-tdt-0.6b-v2")
+MODEL_DIR = os.getenv("STT_MODEL_DIR", "/models")
+# STT_MODEL -> (onnx-asr model type or hub name, local directory or None for the hub)
+PRESETS = {
+    "parakeet-tdt-0.6b-v2": ("nemo-parakeet-tdt-0.6b-v2", None),
+    "parakeet-tdt-0.6b-v3": ("nemo-parakeet-tdt-0.6b-v3", None),
+    "transcribepsy2-0.6b": ("nemo-conformer-tdt", "transcribepsy2-0.6b"),
+}
+DEFAULT_MODEL = "parakeet-tdt-0.6b-v2"
+
+
+def resolve_model(env=os.environ) -> tuple[str, str, str | None]:
+    """(label, onnx-asr model, local path or None) from STT_MODEL / PARAKEET_ONNX_MODEL."""
+    legacy = env.get("PARAKEET_ONNX_MODEL", "").strip()
+    if legacy:
+        return legacy, legacy, None
+    label = env.get("STT_MODEL", "").strip() or DEFAULT_MODEL
+    if label not in PRESETS:
+        raise SystemExit(f"unknown STT_MODEL {label!r}; choose one of {', '.join(PRESETS)}")
+    model, sub = PRESETS[label]
+    return label, model, (os.path.join(env.get("STT_MODEL_DIR", MODEL_DIR), sub) if sub else None)
+
+
+MODEL_LABEL, MODEL_NAME, MODEL_PATH = resolve_model()
 QUANTIZATION = os.getenv("PARAKEET_QUANTIZATION") or None
 
 @asynccontextmanager
@@ -33,7 +63,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="voice-harness Parakeet STT", lifespan=lifespan)
+app = FastAPI(title="voice-harness STT", lifespan=lifespan)
 _model = None
 _lock = threading.Lock()  # one inference at a time; onnx session is shared
 
@@ -42,8 +72,8 @@ def _load() -> None:
     global _model
     import onnx_asr
 
-    print(f"Loading {MODEL_NAME} (quantization={QUANTIZATION})", flush=True)
-    model = onnx_asr.load_model(MODEL_NAME, quantization=QUANTIZATION)
+    print(f"Loading {MODEL_LABEL}: {MODEL_NAME} {MODEL_PATH or '(hub)'} (quantization={QUANTIZATION})", flush=True)
+    model = onnx_asr.load_model(MODEL_NAME, MODEL_PATH, quantization=QUANTIZATION)
     # Warm up so the first real request is not slow.
     model.recognize(np.zeros(SAMPLE_RATE, dtype=np.float32), sample_rate=SAMPLE_RATE)
     _model = model
@@ -56,7 +86,7 @@ def _load() -> None:
 async def health():
     if _model is None:
         return JSONResponse({"status": "loading"}, status_code=503)
-    return {"status": "ok", "model": MODEL_NAME}
+    return {"status": "ok", "model": MODEL_LABEL}
 
 
 def _decode(data: bytes) -> np.ndarray:

@@ -23,6 +23,9 @@ local.env
 # Voice clone reference clips and cached prompts (private)
 voices/
 
+# Locally exported model weights (scripts/export_transcribepsy2.sh)
+models/
+
 # Voice comparison samples (may contain cloned voices)
 samples/
 state/

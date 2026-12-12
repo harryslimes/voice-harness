@@ -7,12 +7,15 @@ services:
     image: voice-harness/parakeet-stt:local
     environment:
       LISTEN_PORT: "4224"
-      PARAKEET_ONNX_MODEL: ${PARAKEET_ONNX_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+      # parakeet-tdt-0.6b-v2 | parakeet-tdt-0.6b-v3 | transcribepsy2-0.6b (services/stt/server.py)
+      STT_MODEL: ${STT_MODEL:-parakeet-tdt-0.6b-v2}
+      PARAKEET_ONNX_MODEL: ${PARAKEET_ONNX_MODEL:-}
       PARAKEET_QUANTIZATION: ${PARAKEET_QUANTIZATION:-}
     ports:
       - "${VH_BIND_IP:-127.0.0.1}:${STT_PORT:-4224}:4224"
     volumes:
       - hf-cache:/root/.cache/huggingface
+      - ../models/stt:/models:ro  # locally exported models (scripts/export_transcribepsy2.sh)
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4224/health || exit 1"]

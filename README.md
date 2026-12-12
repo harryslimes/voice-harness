@@ -154,7 +154,7 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 
 | Service | Port | Model | Runs on |
 | --- | --- | --- | --- |
-| `stt` | 4224 | Parakeet TDT 0.6B v2 (onnx-asr) | CPU |
+| `stt` | 4224 | Parakeet TDT 0.6B v2 (onnx-asr); `STT_MODEL` picks another | CPU |
 | `tts` | 4225 | Kokoro 82M | GPU |
 
 ```sh
@@ -162,6 +162,12 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 ./scripts/services.sh smoke   # TTS -> STT round trip, prints latencies
 ./scripts/services.sh status | logs [stt|tts] | down
 ```
+
+Speech-to-text model (`services/stt`, used by live turns, Realtime and
+`/v1/audio/transcriptions`): `STT_MODEL=parakeet-tdt-0.6b-v2` (default),
+`parakeet-tdt-0.6b-v3`, or `transcribepsy2-0.6b` (QVAC's Parakeet v3 fine-tune; it ships
+only as NeMo, so export it once with `scripts/export_transcribepsy2.sh` into the gitignored
+`models/stt/`), then `docker compose -f services/compose.yaml up -d stt`.
 
 Optional voice backends (all selectable in the page's Voice dropdown):
 
