@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from pipecat.frames.frames import (
     CancelFrame,
@@ -16,17 +17,23 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from voice_harness.bridges.base import AgentBridge, InterruptAware, VoiceSwitch
+from voice_harness.bridges.base import AgentBridge, InterruptAware, SpeakNow, VoiceSwitch
 from voice_harness.core.frames import (
     BargeInFrame,
     ContinuationFrame,
     InterruptionResolvedFrame,
     SegmentEndFrame,
     SegmentStartFrame,
+    SpeakNowFrame,
     UserTurnFrame,
     VoiceSwitchFrame,
 )
 from voice_harness.core.state import State, TurnStateTracker
+
+# A reply that pauses this long right after a sentence end has that sentence spoken
+# now: the sentence splitter would otherwise wait for the next sentence to start.
+SPEAK_NOW_IDLE_S = 0.15
+_ENDS_SENTENCE = re.compile(r"[.!?…][\"'”’)\]]*\s*$")
 
 
 class AgentBridgeProcessor(FrameProcessor):
@@ -125,11 +132,24 @@ class AgentBridgeProcessor(FrameProcessor):
     async def _pump(self, turn_id: int) -> None:
         parts: list[str] = []
         first = True
+        idle: asyncio.Task | None = None
+
+        async def speak_if_idle():
+            await asyncio.sleep(SPEAK_NOW_IDLE_S)
+            await self.push_frame(SpeakNowFrame())
+
         try:
             await self.push_frame(LLMFullResponseStartFrame())
             async for delta in self._bridge.replies(turn_id):
+                if idle is not None:
+                    idle.cancel()
+                    idle = None
                 if isinstance(delta, VoiceSwitch):
                     await self._switch_voice(turn_id, delta.voice)
+                    continue
+                if isinstance(delta, SpeakNow):
+                    if turn_id not in self._muted:
+                        await self.push_frame(SpeakNowFrame())
                     continue
                 parts.append(delta)
                 if turn_id in self._muted:
@@ -139,6 +159,8 @@ class AgentBridgeProcessor(FrameProcessor):
                     self._trace.emit("reply_first_text", turn=turn_id)
                     self._tracker.fire("first_text")
                 await self.push_frame(LLMTextFrame(text=delta))
+                if _ENDS_SENTENCE.search("".join(parts)[-12:]):
+                    idle = asyncio.get_running_loop().create_task(speak_if_idle())
         except asyncio.CancelledError:
             self._trace.emit("reply_cancelled", turn=turn_id, chars=len("".join(parts)))
             raise
@@ -147,6 +169,8 @@ class AgentBridgeProcessor(FrameProcessor):
             self._tracker.fire("agent_error")
             return
         finally:
+            if idle is not None:
+                idle.cancel()
             self._pumps.pop(turn_id, None)
         muted = turn_id in self._muted
         self._tracker.reply_finished.add(turn_id)

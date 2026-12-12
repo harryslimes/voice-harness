@@ -22,7 +22,9 @@ Client -> server events handled:
 External agent (``?agent=external``): we do not call a model. Each finished user
 turn reaches the client as conversation.item.input_audio_transcription.completed
 (its ``item_id`` names the turn); the client sends the reply and we speak it:
-  external.reply.delta {"delta": "text", "item_id"?}   reply text, piece by piece
+  external.reply.delta {"delta": "text", "item_id"?, "flush"?}   reply text, piece by piece;
+      a sentence end followed by 150 ms without more text is spoken at once (an "On it."
+      while the agent thinks); "flush": true speaks the text so far immediately
   external.reply.done  {"item_id"?}                   the reply is complete
   conversation.item.create with an assistant message  a whole reply at once
 ``item_id`` defaults to the turn waiting for a reply. We send back:
@@ -43,7 +45,9 @@ Server -> client events sent:
   conversation.item.input_audio_transcription.delta  live partials while the user speaks
       (VH_REALTIME_PARTIAL_MS, 0 = off): append-only, only words two re-transcriptions agree
       on; .completed has the final text, which may differ, so show that once it arrives
-  conversation.item.created (user), conversation.item.input_audio_transcription.completed
+  input_audio_buffer.committed  as soon as the user's turn ends (before transcription); then
+  conversation.item.created (user), conversation.item.input_audio_transcription.completed,
+  or ...input_audio_transcription.failed if the turn had no usable speech
   response.created, response.output_item.added, response.content_part.added,
   response.output_audio.delta, response.output_audio_transcript.delta,
   response.output_audio.done, response.output_audio_transcript.done,
@@ -82,6 +86,7 @@ PIPELINE_IN_RATE = 16000
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
     "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says", "stt_partial", "commit_ignored",
+    "turn_end", "stt_final",
 }
 
 BETA_NAMES = {
@@ -173,6 +178,7 @@ class RealtimeSerializer(FrameSerializer):
         self._audio_ms = 0  # input audio received, for audio_start_ms / audio_end_ms
         # Live partials for the user item being spoken: words two consecutive
         # partials agree on are sent as transcription.delta, never taken back.
+        self._committed: set[str] = set()  # user items already sent input_audio_buffer.committed
         self._partial_item: str | None = None
         self._partial_prev: list[str] = []
         self._partial_sent: list[str] = []
@@ -313,6 +319,21 @@ class RealtimeSerializer(FrameSerializer):
                 else "a turn is already being answered; commit again after it, or speak to continue it"})]
         if ev == "stt_partial":
             return self._partial(e.get("text") or "")
+        if ev == "turn_end":  # the user's turn ended (before transcription): commit it now
+            iid = self._next_user_item()
+            out = []
+            if self._speaking_user:
+                self._speaking_user = False
+                out.append(self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms, item_id=iid))
+            if iid not in self._committed:
+                self._committed.add(iid)
+                out.append(self._ev("input_audio_buffer.committed", item_id=iid, previous_item_id=None))
+            return out
+        if ev == "stt_final" and e.get("filtered") and not e.get("stale") and self._user_item in self._committed:
+            iid, self._user_item = self._user_item, None  # nothing usable was said: this item ends here
+            return [self._ev("conversation.item.input_audio_transcription.failed", item_id=iid, content_index=0,
+                             error={"type": "transcription_error", "code": e["filtered"],
+                                    "message": "no usable speech in the turn (empty, filler, echo or too short)"})]
         if ev == "bridge_send":
             self._reply_done = False
             iid, self._user_item = self._next_user_item(), None
@@ -326,8 +347,10 @@ class RealtimeSerializer(FrameSerializer):
             if self._speaking_user:
                 self._speaking_user = False
                 out.append(self._ev("input_audio_buffer.speech_stopped", audio_end_ms=self._audio_ms, item_id=iid))
+            if iid not in self._committed:
+                self._committed.add(iid)
+                out.append(self._ev("input_audio_buffer.committed", item_id=iid, previous_item_id=None))
             return out + [
-                self._ev("input_audio_buffer.committed", item_id=iid, previous_item_id=None),
                 self._ev("conversation.item.created", previous_item_id=None, item=item),
                 self._ev("conversation.item.input_audio_transcription.completed", item_id=iid,
                          content_index=0, transcript=text),
@@ -413,7 +436,7 @@ class RealtimeSerializer(FrameSerializer):
             pass  # server_vad: turns are decided by our VAD + Smart Turn; barge-in is detected server side
         elif kind in ("external.reply.delta", "external.reply.done") and self._external is not None:
             await self._external_reply(msg.get("item_id"), str(msg.get("delta") or ""),
-                                       done=kind == "external.reply.done")
+                                       done=kind == "external.reply.done", flush=bool(msg.get("flush")))
         elif kind == "conversation.item.create" and self._external is not None:
             item = msg.get("item") or {}
             text = "".join(str(c.get("text") or c.get("transcript") or "") for c in item.get("content") or []
@@ -457,14 +480,14 @@ class RealtimeSerializer(FrameSerializer):
         await self._send(self._ev("external.say.queued", id=say_id))
         return InputTransportMessageFrame(message={"type": "agent_say", "id": say_id})
 
-    async def _external_reply(self, item_id: str | None, text: str, *, done: bool) -> None:
+    async def _external_reply(self, item_id: str | None, text: str, *, done: bool, flush: bool = False) -> None:
         turn = self._turn_by_item.get(item_id) if item_id else None
         if item_id and turn is None:
             ok = False
         else:
             ok = True
-            if text:
-                ok = self._external.feed(text, turn)
+            if text or (flush and not done):
+                ok = self._external.feed(text, turn, flush=flush)
             if done:
                 ok = self._external.finish(turn) or (ok and bool(text))
         if not ok and item_id not in self._rejected:

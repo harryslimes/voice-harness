@@ -25,6 +25,8 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 
+from voice_harness.bridges.base import SPEAK_NOW
+
 # How long to wait for the client's first (and each next) piece of reply text.
 # Generous: the client's agent may run tools before it says anything.
 WAIT_S = float(os.environ.get("VH_EXTERNAL_TIMEOUT_S", "600"))
@@ -116,15 +118,19 @@ class ExternalAgent:
         return True
 
     # ---- fed by the client -------------------------------------------------------
-    def feed(self, text: str, turn_id: int | None = None) -> bool:
-        """Queue reply text for ``turn_id`` (default: the current turn). False if that
-        turn is not waiting for a reply (cancelled, finished, or never existed)."""
+    def feed(self, text: str, turn_id: int | None = None, flush: bool = False) -> bool:
+        """Queue reply text for ``turn_id`` (default: the current turn); ``flush`` speaks
+        the text so far at once. False if that turn is not waiting for a reply (cancelled,
+        finished, or never existed)."""
         if turn_id in self._say_of_turn:
             return False  # a say is fed with say(), not as a reply
         q = self._queues.get(self.current if turn_id is None else turn_id)
-        if q is None or not text:
+        if q is None or not (text or flush):
             return False
-        q.put_nowait(text)
+        if text:
+            q.put_nowait(text)
+        if flush:
+            q.put_nowait(SPEAK_NOW)
         return True
 
     def finish(self, turn_id: int | None = None) -> bool:

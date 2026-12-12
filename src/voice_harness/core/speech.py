@@ -10,13 +10,21 @@ request is read as a fresh line, so a lone "Anyway." gets its own tone and
 jumps out. The first sentence of a reply (or of a voice segment) still goes
 out at once, so time to first audio is unchanged; later sentences queue behind
 playback anyway, so holding a short one back costs nothing.
+
+Pipecat's sentence splitter only releases a sentence once it sees the start of
+the next one (so "e.g." and "3.5" survive). When a reply pauses right after a
+sentence ("On it." while the agent thinks), SpeakNowFrame makes the processor
+release what it holds at once (see AgentBridgeProcessor); joining carries on
+afterwards as for any later sentence.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+from pipecat.frames.frames import Frame
 from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.utils.text.base_text_aggregator import Aggregation, TextType
 from pipecat.utils.text.pattern_pair_aggregator import MatchAction, PatternPairAggregator
 from pipecat.utils.text.transforms.strip_markdown import strip_markdown
@@ -66,6 +74,19 @@ class JoiningAggregator(PatternPairAggregator):
                 Aggregation(text=f"{pending} {rest.text}".strip(), type=rest.type)
         return rest
 
+    async def speak_now(self) -> Aggregation | None:
+        """Release everything held as one sentence now (mid-reply), unless the buffer is
+        inside a code block. Later short sentences are still joined, as for any reply
+        whose first sentence has gone out."""
+        held = self.text
+        if held.type != TextType.SENTENCE or held.text.count("```") % 2:
+            return None
+        pending, sent = self._pending, self._sent
+        rest = await PatternPairAggregator.flush(self)  # base flush; may reset our state too
+        text = f"{pending} {rest.text if rest else ''}".strip()
+        self._pending, self._sent = "", sent or bool(text)
+        return Aggregation(text=text, type=TextType.SENTENCE) if text else None
+
     async def handle_interruption(self):
         await super().handle_interruption()
         self._pending, self._sent = "", False
@@ -75,7 +96,25 @@ class JoiningAggregator(PatternPairAggregator):
         self._pending, self._sent = "", False
 
 
+class SpeechTextProcessor(LLMTextProcessor):
+    """LLMTextProcessor that also releases held text on SpeakNowFrame."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        from voice_harness.core.frames import SpeakNowFrame
+
+        if isinstance(frame, SpeakNowFrame):
+            await super(LLMTextProcessor, self).process_frame(frame, direction)  # base bookkeeping only
+            agg = await self._text_aggregator.speak_now()
+            if agg is not None:
+                out = await self._aggregated_text_frame(agg)
+                if out is not None:
+                    out.append_to_context = True
+                    await self.push_frame(out)
+            return
+        await super().process_frame(frame, direction)
+
+
 def make_text_processor() -> LLMTextProcessor:
     agg = JoiningAggregator()
     agg.add_pattern(type=CODE, start_pattern="```", end_pattern="```", action=MatchAction.AGGREGATE)
-    return LLMTextProcessor(text_aggregator=agg)
+    return SpeechTextProcessor(text_aggregator=agg)

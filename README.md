@@ -232,7 +232,12 @@ the client streams the reply back with `{"type": "external.reply.delta", "item_i
 assistant `conversation.item.create`), and we speak it. We send
 `external.turn.cancelled {item_id}` when the user kept talking (a new transcription with
 the full text follows) and `external.reply.interrupted {item_id, heard}` when they cut a
-reply off. `VH_EXTERNAL_TIMEOUT_S` (default 600) bounds the wait for reply text.
+reply off. `VH_EXTERNAL_TIMEOUT_S` (default 600) bounds the wait for reply text. A reply that
+pauses for 150 ms right after a sentence end has that sentence spoken at once (so a quick
+"On it." plays while the agent thinks); `"flush": true` on `external.reply.delta` speaks
+the text so far immediately. `input_audio_buffer.committed` is sent as soon as the user's
+turn ends, before transcription; a turn with no usable speech then gets
+`conversation.item.input_audio_transcription.failed` instead of `.completed`.
 
 Unprompted speech in external mode (e.g. "the research is done, it's in the chat"):
 `{"type": "external.say", "text", "id"?}`, or streamed as `external.say.delta {id, delta}`

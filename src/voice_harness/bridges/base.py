@@ -15,6 +15,13 @@ class VoiceSwitch:
     voice: str
 
 
+class SpeakNow:
+    """Yielded by ``replies`` between text chunks: speak the text so far now."""
+
+
+SPEAK_NOW = SpeakNow()
+
+
 @runtime_checkable
 class AgentBridge(Protocol):
     """An agent is a black box that takes user turns and streams back text.

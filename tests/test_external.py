@@ -175,3 +175,70 @@ async def test_serializer_say_messages():
     # the cut-off notice names the say, not a user item
     await s.external_notify("interrupted", 7, heard="One,", say_id="r2")
     assert sent[-1]["type"] == "external.say.interrupted" and sent[-1]["id"] == "r2" and sent[-1]["heard"] == "One,"
+
+
+async def test_short_first_reply_is_spoken_before_the_rest_arrives():
+    # Orca: "On it. " as an acknowledgement, the rest 1.5 s later. It must not wait.
+    agent = Ext()
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(State.PROCESSING_AGENT)
+        agent.feed("On it. ")
+        await s.until(lambda: s.tts.spoken, timeout=1.0)  # within the 150 ms idle + slack
+        assert s.tts.spoken == ["On it."]
+        await s.pause(0.6)
+        agent.feed("You have plenty of space. ")
+        agent.feed("Nothing to delete.")
+        agent.finish()
+        await s.until(lambda: s.tracker.state is State.IDLE and len(s.tts.spoken) >= 2)
+        await s.pause(0.2)
+
+    s = await run_session(script, agent=agent)
+    # the later short sentences are still joined, as after any first sentence
+    assert s.tts.spoken == ["On it.", "You have plenty of space. Nothing to delete."]
+
+
+async def test_flush_flag_speaks_unpunctuated_text_at_once():
+    agent = Ext()
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(State.PROCESSING_AGENT)
+        agent.feed("Hang on", flush=True)
+        await s.until(lambda: s.tts.spoken, timeout=1.0)
+        agent.feed(", checking the logs.")
+        agent.finish()
+        await s.until(lambda: s.tracker.state is State.IDLE and len(s.tts.spoken) >= 2)
+
+    s = await run_session(script, agent=agent)
+    assert s.tts.spoken[0] == "Hang on"
+
+
+async def test_committed_at_turn_end_and_failed_for_empty_turns():
+    a = ExternalAgent(wait_s=2)
+    s, sent = make(a)
+
+    async def ev(e, **f):
+        last = await s.serialize(OutputTransportMessageUrgentFrame(message={"type": "trace", "event": {"ev": e, **f}}))
+        if last:
+            sent.append(json.loads(last))
+
+    await ev("vad_start")
+    item = sent[-1]["item_id"]
+    await ev("vad_stop")
+    await ev("turn_end", reason="smart_turn")
+    assert sent[-1] == {**sent[-1], "type": "input_audio_buffer.committed", "item_id": item}
+    await ev("stt_final", text="hello", filtered=None)
+    await ev("bridge_send", turn=1, text="hello")
+    types = [e["type"] for e in sent]
+    assert types.count("input_audio_buffer.committed") == 1  # not again with the transcript
+    assert types[-1] == "conversation.item.input_audio_transcription.completed"
+    # an empty turn: committed, then failed (nothing usable was said)
+    await ev("vad_start")
+    item2 = sent[-1]["item_id"]
+    await ev("turn_end", reason="smart_turn")
+    await ev("stt_final", text="", filtered="empty")
+    assert sent[-1]["type"] == "conversation.item.input_audio_transcription.failed" and sent[-1]["item_id"] == item2
+    await ev("vad_start")
+    assert sent[-1]["item_id"] not in (item, item2)  # the next turn is a new item

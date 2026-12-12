@@ -34,3 +34,22 @@ async def test_reset_starts_a_new_reply():
     await chunks(agg, "This is the first sentence of the reply, long enough. Okay.")
     out = await chunks(agg, "Right. Next reply now.")
     assert out[0] == "Right."
+
+
+async def test_speak_now_releases_held_text_mid_reply():
+    from voice_harness.core.speech import make_text_processor
+
+    agg = make_text_processor()._text_aggregator
+    assert [a.text async for a in agg.aggregate("On it. ")] == []  # the splitter waits for more
+    out = await agg.speak_now()
+    assert out.text == "On it."
+    got = [a.text async for a in agg.aggregate("Yes. Two words. And now a longer sentence with many words in it. More")]
+    assert got == ["Yes. Two words. And now a longer sentence with many words in it."]  # still joined
+
+
+async def test_speak_now_leaves_an_open_code_block_alone():
+    from voice_harness.core.speech import make_text_processor
+
+    agg = make_text_processor()._text_aggregator
+    _ = [a async for a in agg.aggregate("Here:\n```python\nx = 1.")]
+    assert await agg.speak_now() is None

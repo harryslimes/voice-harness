@@ -67,3 +67,10 @@ class SegmentEndFrame(LLMFullResponseEndFrame):
 @dataclass
 class SegmentStartFrame(LLMFullResponseStartFrame):
     """Starts the next voice's part of a reply (see SegmentEndFrame)."""
+
+
+@dataclass
+class SpeakNowFrame(DataFrame):
+    """Speak the reply text held so far now (the text processor releases what it holds),
+    instead of waiting for more text to confirm a sentence end. Sent when a reply pauses
+    right after a sentence ("On it." while the agent thinks) or the client asks to flush."""
