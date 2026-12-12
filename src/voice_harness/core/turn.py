@@ -55,7 +55,6 @@ from voice_harness.core.frames import (
 from voice_harness.core.state import CONTINUATION_STATES, State, TurnStateTracker
 from voice_harness.core.stt import BYTES_PER_MS, STTClient, STTResult
 
-
 MANUAL_MAX_MS = 120_000  # push to talk: uncommitted audio kept at most
 
 
@@ -74,6 +73,10 @@ class TurnParams:
     max_silence_ms: int | None = None  # ... and ends regardless after this much silence
     end_confidence: float | None = None  # Smart Turn probability needed to end at a pause
     manual: bool = False  # push to talk: turns end only on commit() (turn_detection: none)
+    # A turn that starts while our audio is playing (or just after) with less actual
+    # speech than this is the speaker leaking into the mic, a cough or a bump, not a
+    # turn ("Rick already has": ~180 ms). A real "no"/"stop" is 250-400 ms.
+    min_speech_near_playback_ms: int = 250
 
 
 # Named levels. snappy = today's defaults (VAD stop 0.2 s, Smart Turn 0.5, timeout 0.2 + 1.0 s).
@@ -151,6 +154,9 @@ class TurnProcessor(FrameProcessor):
         self._partial_busy = False
         self._since_partial = 0  # bytes of speech since the last partial started
         self._seg_start = 0.0  # trace time the current speech segment began
+        self._seg_pre = 0  # bytes of pre-roll at the start of the current segment
+        self._turn_speech_ms = 0.0  # speech (not pre-roll/trailing silence) in this turn
+        self._turn_near = False  # this turn began while our audio was (just) playing
         self._turn_start = 0.0  # ... and the current turn's first segment
         self._tasks: set[asyncio.Task] = set()
 
@@ -224,6 +230,7 @@ class TurnProcessor(FrameProcessor):
         if not self._speaking and vad_state == VADState.SPEAKING:
             self._speaking = True
             self._segment = bytearray(b"".join(self._preroll))
+            self._seg_pre = len(self._segment)
             self._seg_start = self._trace.now() - self._vad.params.start_secs
             await self._on_vad_start()
         elif self._speaking and vad_state == VADState.QUIET:
@@ -257,6 +264,7 @@ class TurnProcessor(FrameProcessor):
         if state is State.IDLE:
             self._open_new_turn()
             self._turn_start = self._seg_start
+            self._turn_near = t.echo.near_playback(self._seg_start)
             t.fire("vad_start")
         elif state is State.PROCESSING_STT:
             self._flush_seq += 1  # any flush in flight is now stale
@@ -269,6 +277,8 @@ class TurnProcessor(FrameProcessor):
                 self._turn_audio = bytearray()
                 self._audio_turn = turn
                 self._turn_start = self._seg_start
+                self._turn_speech_ms = 0.0
+                self._turn_near = t.echo.near_playback(self._seg_start)
             self._flush_seq += 1
             self._trace.emit("continuation", reason="speech_before_reply_audio")
             t.fire("continuation")
@@ -284,6 +294,7 @@ class TurnProcessor(FrameProcessor):
             await self.push_frame(BargeInFrame(turn_id=cut))
             self._open_new_turn()
             self._turn_start = self._seg_start
+            self._turn_near = True
             self._pending_barge = cut
             t.fire("user_speaking")
             await self.broadcast_interruption()
@@ -352,6 +363,7 @@ class TurnProcessor(FrameProcessor):
         self._flush_seq += 1
         self._turn_audio = bytearray()
         self._audio_turn = self._tracker.new_turn()
+        self._turn_speech_ms = 0.0
         self._tracker.mark("turn_start")
 
     async def _on_vad_stop(self) -> None:
@@ -362,13 +374,18 @@ class TurnProcessor(FrameProcessor):
         if not manual:
             self._turn_audio.extend(segment)
         seg_ms = len(segment) // BYTES_PER_MS
-        self._trace.emit("vad_stop", segment_ms=seg_ms, turn_audio_ms=len(self._turn_audio) // BYTES_PER_MS)
+        # VAD fires start_secs into speech (covered by the pre-roll) and stop_secs into silence
+        vp = self._vad.params
+        speech_ms = max(0.0, (len(segment) - self._seg_pre) / BYTES_PER_MS + (vp.start_secs - vp.stop_secs) * 1000)
+        self._turn_speech_ms += speech_ms
+        self._trace.emit("vad_stop", segment_ms=seg_ms, turn_audio_ms=len(self._turn_audio) // BYTES_PER_MS,
+                         speech_ms=round(speech_ms))
         if manual and self._tracker.state is not State.LISTENING:
             return  # push to talk, after a commit or during a reply: no turn bookkeeping
         self._tracker.mark("last_vad_stop")
         self._tracker.fire("vad_stop")
 
-        if seg_ms >= self._p.min_interim_ms:
+        if seg_ms >= self._p.min_interim_ms and not self._short_near_playback(speech_ms):
             self._spawn(self._interim(segment, self._tracker.turn, self._seg_start), "interim")
         if manual:
             return  # push to talk: the client ends the turn (commit)
@@ -416,6 +433,8 @@ class TurnProcessor(FrameProcessor):
             audio_ms = len(audio) // BYTES_PER_MS
             if audio_ms < self._p.min_turn_audio_ms:
                 result = STTResult("", 0.0, audio_ms, filtered="too_short")
+            elif self._short_near_playback(self._turn_speech_ms):
+                result = STTResult("", 0.0, audio_ms, filtered="short_near_playback")
             else:
                 result = self._echo_check(await self._stt.transcribe(audio), started)
         finally:
@@ -478,6 +497,10 @@ class TurnProcessor(FrameProcessor):
         cut, self._pending_barge = self._pending_barge, None
         self._trace.emit("interruption_confirmed" if confirmed else "interruption_discarded", interrupted_turn=cut)
         await self.push_frame(InterruptionResolvedFrame(turn_id=cut, confirmed=confirmed))
+
+    def _short_near_playback(self, speech_ms: float) -> bool:
+        return (not self._p.manual and self._turn_near
+                and speech_ms < self._p.min_speech_near_playback_ms)
 
     def _echo_check(self, result: STTResult, started: float) -> STTResult:
         """Our own recent speech picked up by the mic is not a turn (core/echo.py)."""

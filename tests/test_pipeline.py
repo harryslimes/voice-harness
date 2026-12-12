@@ -270,3 +270,32 @@ async def test_live_partials_while_speaking_and_bounded():
 
     s = await run_session(script)  # default: off
     assert not s.trace.of("stt_partial")
+
+
+async def test_short_speech_during_playback_is_not_a_turn():
+    # A muffled fragment of the reply leaking into the mic: ~0.2 s of "speech" during
+    # playback, transcribed as words that don't match the reply closely enough.
+    from voice_harness.core.stt import STTResult
+
+    long_reply = "This is a long answer. " * 6
+    barged = []
+
+    class LeakSTT(BurstSTT):
+        async def transcribe(self, pcm16):
+            r = await super().transcribe(pcm16)
+            return STTResult("Rick already has", 1.0, r.audio_ms) if barged else r
+
+    async def script(s):
+        await s.say(0.8)
+        await s.until_state(S.SPEAKING)
+        await s.pause(0.3)
+        barged.append(True)
+        await s.say(0.22)  # just past the VAD's 0.2 s start: ~0.2 s of speech
+        await s.until(lambda: s.trace.of("stt_final") and len(s.trace.of("stt_final")) >= 2, timeout=10)
+        await s.pause(0.3)
+
+    s = await run_session(script, stt=LeakSTT(), agent=FakeAgent(reply=lambda t: long_reply))
+    assert s.trace.of("barge_in")
+    assert s.trace.of("stt_final")[-1]["filtered"] == "short_near_playback"
+    assert not s.trace.of("interruption_confirmed")
+    assert sends(s.agent) == [("send", 1, "one")]

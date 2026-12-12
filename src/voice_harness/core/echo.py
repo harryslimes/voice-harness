@@ -35,12 +35,19 @@ class _Reply:
 
 class EchoGuard:
     def __init__(self, *, lookback_s: float = 8.0, ahead_s: float = 1.5, tail_s: float = 2.5,
-                 min_words: int = 2, min_ratio: float = 0.75):
+                 min_words: int = 2, min_ratio: float = 0.75, short_words: int = 6,
+                 short_ratio: float = 0.5, near_tail_s: float = 1.5):
         self.lookback_s = lookback_s  # how far behind our playhead the client may be (and echo may reach)
         self.ahead_s = ahead_s  # audio we sent ahead of our playhead (Realtime lead + slack)
         self.tail_s = tail_s  # how long after we stop the client may keep playing
         self.min_words = min_words  # shorter transcripts ("yes", "no") are never called echo
         self.min_ratio = min_ratio
+        # Short transcripts are often a muffled, half-misheard fragment ("Rick already has"
+        # for "which already has"): there, two words in a row matching and half the words
+        # matching is enough.
+        self.short_words = short_words
+        self.short_ratio = short_ratio
+        self.near_tail_s = near_tail_s  # near_playback(): how long after we stop it still counts
         self._replies: list[_Reply] = []
 
     # -- fed by PlaybackObserver ---------------------------------------------
@@ -79,6 +86,13 @@ class EchoGuard:
                     out.append(text)
         return out
 
+    def near_playback(self, t: float) -> bool:
+        """Was our audio playing at the client at trace time t (or just before)?"""
+        for r in self._replies:
+            if r.start is not None and r.start <= t and (r.stop is None or t <= r.stop + self.near_tail_s):
+                return True
+        return False
+
     def is_echo(self, transcript: str, t: float) -> bool:
         said = words(transcript)
         if len(said) < self.min_words:
@@ -89,4 +103,5 @@ class EchoGuard:
         blocks = SequenceMatcher(None, heard, said, autojunk=False).get_matching_blocks()
         matched = sum(b.size for b in blocks)
         longest = max((b.size for b in blocks), default=0)
-        return longest >= self.min_words and matched / len(said) >= self.min_ratio
+        ratio = self.short_ratio if len(said) <= self.short_words else self.min_ratio
+        return longest >= self.min_words and matched / len(said) >= ratio

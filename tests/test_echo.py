@@ -4,10 +4,10 @@ from voice_harness.core.echo import EchoGuard
 
 REPLY = [
     (0.0, "That one came through word for word, \"Samantha\" included."),
-    (3.17, "The mic is fine. I checked the recording: no distortion, very little background hiss, "
-           "and your voice at a sensible level, if slightly quiet."),
-    (11.24, "I also sent the same recording to your server's transcription separately, "
-            "and it came back word for word as well."),
+    (3.17, ("The mic is fine. I checked the recording: no distortion, very little background hiss, "
+            "and your voice at a sensible level, if slightly quiet.")),
+    (11.24, ("I also sent the same recording to your server's transcription separately, "
+             "and it came back word for word as well.")),
     (19.0, "Use it normally for a while and tell me if it still mishears you."),
 ]
 
@@ -53,3 +53,19 @@ def test_only_sentences_near_the_playhead_count():
     assert g.is_echo("Use it normally for a while", 120.5)
     # The first sentence is long gone by then.
     assert not g.is_echo("That one came through word for word", 135.0)
+
+
+def test_short_muffled_fragment_is_echo():
+    # trace 20261212-023305: the barge-in fired during this sentence and came back as "Rick already has."
+    g = EchoGuard()
+    g.new_reply()
+    g.sentence(31.52, "The speech cleanup: emojis dropped, and symbols and units said properly.")
+    g.sentence(35.4, "There's also a pronunciation list you can edit in the browser, "
+                     "which already has \"gx10\" as \"G X ten\".")
+    g.sentence(40.6, "So the plugin side is now unblocked for all of those.")
+    g.playing(100.0)
+    g.stopped(138.85)
+    assert g.is_echo("Rick already has.", 139.0)
+    assert not g.is_echo("No, stop.", 139.0)  # a real interruption
+    assert not g.is_echo("Wait, what about the arrow?", 139.0)
+    assert g.near_playback(139.5) and not g.near_playback(141.0)
