@@ -16,7 +16,6 @@
 #   stt-onnx         4224  Parakeet v2, ONNX on CPU             (parakeet-v2, fallback)
 #   tts-kokoro       4225  Kokoro                               (kokoro|...)
 #   omnivoice        4226  OmniVoice, MLX bf16                  (omnivoice|...)
-#   omnivoice-torch  4236  OmniVoice, PyTorch MPS               (omnivoice-torch|..., fallback)
 #
 # Needs uv (https://docs.astral.sh/uv/). Optional: FluidAudio's CLI at ~/.local/bin/fluidaudiocli
 # (https://github.com/FluidInference/FluidAudio) for stt-fluidaudio. Settings for the voice
@@ -33,7 +32,7 @@ UVRUN='uv run --no-project --python 3.12'
 WEB='--with fastapi --with "uvicorn[standard]"'
 FLUID_CLI="${FLUIDAUDIO_CLI:-$HOME/.local/bin/fluidaudiocli}"
 
-SERVICES=(serve stt-cohere stt-cohere-4bit stt-fluidaudio stt-onnx tts-kokoro omnivoice omnivoice-torch)
+SERVICES=(serve stt-cohere stt-cohere-4bit stt-fluidaudio stt-onnx tts-kokoro omnivoice)
 
 cmd_for() {  # the shell command line each service runs (from $ROOT)
   case "$1" in
@@ -44,7 +43,6 @@ cmd_for() {  # the shell command line each service runs (from $ROOT)
     stt-onnx) echo "LISTEN_PORT=4224 $UVRUN --with onnx-asr[cpu,hub]==0.12.0 --with numpy $WEB python services/stt/server.py" ;;
     tts-kokoro) echo "LISTEN_PORT=4225 PYTORCH_ENABLE_MPS_FALLBACK=1 $UVRUN --with kokoro==0.9.4 --with soundfile --with numpy $WEB python services/tts/server.py" ;;
     omnivoice) echo "LISTEN_PORT=4226 OMNIVOICE_VOICES=$STATE/omnivoice-voices $UVRUN --with mlx-audio==0.6.10 $WEB python services/omnivoice-mlx/server.py" ;;
-    omnivoice-torch) echo "LISTEN_PORT=4236 OMNIVOICE_VOICES=$STATE/omnivoice-voices PYTORCH_ENABLE_MPS_FALLBACK=1 $UVRUN --with omnivoice==0.2.1 --with soundfile $WEB python services/omnivoice/server.py" ;;
     *) echo "unknown service: $1" >&2; return 1 ;;
   esac
 }
@@ -70,7 +68,7 @@ write_plist() {
   line="$(cmd_for "$name")"
   local envsrc=""
   if [[ $name == serve ]]; then
-    envsrc="export VH_STT_MODELS=\"$(stt_models)\" VH_STT_DEFAULT=cohere-2 VH_TTS_EXTRA=omnivoice-torch=omnivoice@http://127.0.0.1:4236; [ -f \"$STATE/mac.env\" ] && set -a && . \"$STATE/mac.env\" && set +a; "
+    envsrc="export VH_STT_MODELS=\"$(stt_models)\" VH_STT_DEFAULT=cohere-2 VH_TTS_TITLES=\"omnivoice=OmniVoice (MLX)\"; [ -f \"$STATE/mac.env\" ] && set -a && . \"$STATE/mac.env\" && set +a; "
   fi
   cat > "$AGENTS/$label.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -105,7 +103,7 @@ stop() { loaded "$1" && launchctl bootout "$DOMAIN/$PREFIX.$1" || true; }
 
 port_of() {
   case "$1" in serve) echo 8770;; stt-cohere) echo 4231;; stt-cohere-4bit) echo 4232;; stt-fluidaudio) echo 4233;;
-    stt-onnx) echo 4224;; tts-kokoro) echo 4225;; omnivoice) echo 4226;; omnivoice-torch) echo 4236;; esac
+    stt-onnx) echo 4224;; tts-kokoro) echo 4225;; omnivoice) echo 4226;; esac
 }
 
 case "${1:-}" in

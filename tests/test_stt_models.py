@@ -125,3 +125,14 @@ def test_classify_drops_made_up_whole_turn_phrases_only():
                  "Should I subscribe to it?"):
         assert classify(text) is None, text
     assert classify("Um, uh.") == "filler"
+
+
+def test_tts_backend_env_overrides():
+    from voice_harness.core.pipeline import VoiceConfig, tts_backends_from_env
+
+    base = VoiceConfig().tts_backends
+    out = tts_backends_from_env(base, {"VH_TTS_URLS": "omnivoice=http://h:1",
+                                       "VH_TTS_EXTRA": "omnivoice-torch=omnivoice@http://h:2",
+                                       "VH_TTS_TITLES": "omnivoice=OmniVoice (MLX)"})
+    assert out["omnivoice"].url == "http://h:1" and out["omnivoice"].title == "OmniVoice (MLX)"
+    assert out["omnivoice-torch"].url == "http://h:2"
