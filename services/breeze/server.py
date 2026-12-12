@@ -51,11 +51,12 @@ def _clips() -> dict[str, Path]:
 def _load() -> None:
     global _rt, _tok, _model, _codec, _ready, _rate
     import torch
-    from huggingface_hub import snapshot_download
     from breeze_infer.runtime import load_runtime, update_generation_config_for_breeze
-    from models import fast_streaming
+    from huggingface_hub import snapshot_download
     from models.fast_streaming import FastBreezeStreamingRuntime, FastStreamingConfig
     from models.warmup_profile import load_warmup_profile
+
+    from models import fast_streaming
 
     t0 = time.perf_counter()
     _tok, _model, _codec = load_runtime(Path(snapshot_download(MODEL)), device="cuda:0", attn_implementation="eager")

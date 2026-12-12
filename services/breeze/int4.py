@@ -31,7 +31,7 @@ class Int4Linear(torch.nn.Module):
 def swap_int4(model: torch.nn.Module, folder: Path, device="cuda") -> int:
     swapped = 0
     with safe_open(str(folder / "model-int4.safetensors"), "pt") as f:
-        for key in sorted(k for k in f.keys() if k.endswith(".qweight")):
+        for key in sorted(k for k in f.keys() if k.endswith(".qweight")):  # noqa: SIM118 (safe_open is not a dict)
             name = key.removesuffix(".qweight")
             q = f.get_tensor(key)
             n, k = q.shape[0], q.shape[1] * 2

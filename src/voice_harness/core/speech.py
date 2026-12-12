@@ -14,9 +14,9 @@ playback anyway, so holding a short one back costs nothing.
 
 from __future__ import annotations
 
-from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from collections.abc import AsyncIterator
 
+from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.utils.text.base_text_aggregator import Aggregation, TextType
 from pipecat.utils.text.pattern_pair_aggregator import MatchAction, PatternPairAggregator
 from pipecat.utils.text.transforms.strip_markdown import strip_markdown

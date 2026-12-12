@@ -76,10 +76,10 @@ async def test_whole_reply_as_assistant_item_and_interrupt_notice():
 
 # ---- unprompted speech (external.say) -------------------------------------------------
 
-from fakes import run_session  # noqa: E402
-from pipecat.frames.frames import InputTransportMessageFrame  # noqa: E402
+from fakes import run_session
+from pipecat.frames.frames import InputTransportMessageFrame
 
-from voice_harness.core.state import State  # noqa: E402
+from voice_harness.core.state import State
 
 
 class Ext(ExternalAgent):
