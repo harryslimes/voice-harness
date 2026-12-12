@@ -76,3 +76,20 @@ async def test_barge_in_cancels_and_beta_names():
     types = [e["type"] for e in sent]
     assert "response.audio.delta" in types and "input_audio_buffer.speech_started" in types
     assert sent[-1]["type"] == "response.done" and sent[-1]["response"]["status"] == "cancelled"
+
+
+async def test_send_lead_runs_ahead_then_paces():
+    import time
+    from types import SimpleNamespace
+
+    from voice_harness.web.realtime import add_send_lead
+
+    out = SimpleNamespace(_send_interval=0.02)
+    add_send_lead(out, lead_s=0.2)
+    t0 = time.monotonic()
+    for _ in range(10):  # 0.2 s of audio: inside the lead, no waiting
+        await out._write_audio_sleep()
+    assert time.monotonic() - t0 < 0.05
+    for _ in range(10):  # the next 0.2 s is paced at real time
+        await out._write_audio_sleep()
+    assert 0.15 < time.monotonic() - t0 < 0.35

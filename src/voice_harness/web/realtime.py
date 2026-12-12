@@ -41,8 +41,11 @@ Server -> client events sent:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import os
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -326,3 +329,26 @@ class RealtimeSerializer(FrameSerializer):
             await self._send(self._ev("external.turn.cancelled", item_id=item_id))
         elif event == "interrupted":
             await self._send(self._ev("external.reply.interrupted", item_id=item_id, heard=fields.get("heard", "")))
+
+
+# Lead for Realtime output. Pipecat paces websocket audio at exactly real time
+# with no head start, so any network jitter starves the client's player and it
+# crackles. OpenAI's Realtime sends audio ahead and clients buffer it; we keep
+# the client up to LEAD_S ahead and still pace beyond that, so barge-in only
+# has that much queued audio for the client to drop (it clears on speech_started).
+LEAD_S = float(os.environ.get("VH_REALTIME_LEAD_S", "1.0"))
+
+
+def add_send_lead(output, lead_s: float = LEAD_S) -> None:
+    """Replace a FastAPIWebsocketOutputTransport's real-time sleep with one
+    that lets sends run up to `lead_s` ahead of the client's playhead."""
+    state = {"play_end": 0.0}
+
+    async def _write_audio_sleep():
+        now = time.monotonic()
+        state["play_end"] = max(state["play_end"], now) + output._send_interval
+        wait = state["play_end"] - now - lead_s
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+    output._write_audio_sleep = _write_audio_sleep

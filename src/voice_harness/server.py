@@ -336,7 +336,7 @@ async def run_session(
             record=record, on_rate_mismatch=lambda rate: trace.emit("audio_rate_mismatch", rate=rate)
         )
     else:
-        from voice_harness.web.realtime import RealtimeSerializer
+        from voice_harness.web.realtime import RealtimeSerializer, add_send_lead
 
         base_prompt = getattr(agent, "system_prompt", None)
 
@@ -369,6 +369,8 @@ async def run_session(
             serializer=serializer,
         ),
     )
+    if realtime is not None:
+        add_send_lead(transport.output())
     pipeline = build_pipeline(
         transport_in=transport.input(),
         transport_out=transport.output(),
