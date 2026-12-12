@@ -11,6 +11,7 @@ voice appears as "omnivoice|clone:NAME". voices/ is gitignored.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import wave
@@ -78,7 +79,7 @@ def main() -> int:
         w.writeframes((x * 32767).astype(np.int16).tobytes())
 
     pcm16k = (soxr.resample(x, 24000, 16000) * 32767).astype(np.int16).tobytes()
-    text = httpx.post("http://127.0.0.1:4224/transcribe", content=pcm16k, timeout=60).json()["text"]
+    text = httpx.post(os.environ.get("VH_STT_URL", "http://127.0.0.1:4230") + "/transcribe", content=pcm16k, timeout=60).json()["text"]
     (VOICES / f"{args.name}.txt").write_text(text + "\n")
     for stale in (VOICES / f"{args.name}.pt",):
         stale.unlink(missing_ok=True)

@@ -8,6 +8,7 @@ Exits non-zero if either service is down or the round trip loses words.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -35,7 +36,7 @@ def words(s: str) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stt", default="http://127.0.0.1:4224")
+    ap.add_argument("--stt", default=os.environ.get("VH_STT_URL", "http://127.0.0.1:4230"))
     ap.add_argument("--tts", default="http://127.0.0.1:4225")
     args = ap.parse_args()
     ok = True

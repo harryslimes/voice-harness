@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer
@@ -31,7 +32,9 @@ from voice_harness.core.turn_analyzer import make_smart_turn
 class VoiceConfig:
     """Defaults follow Muse's tuned voice_config.json."""
 
-    stt_url: str = "http://127.0.0.1:4224"
+    # Speech-to-text service: Cohere Transcribe 2 (services/stt-cohere, :4230) by default;
+    # VH_STT_URL=http://127.0.0.1:4224 switches back to Parakeet (services/stt).
+    stt_url: str = field(default_factory=lambda: os.environ.get("VH_STT_URL", "http://127.0.0.1:4230"))
     tts_backends: dict[str, TTSBackend] = field(
         default_factory=lambda: {
             "kokoro": TTSBackend("kokoro", "http://127.0.0.1:4225", "af_heart", speed=1.2, title="Kokoro"),

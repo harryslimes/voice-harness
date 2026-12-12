@@ -174,7 +174,8 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 
 | Service | Port | Model | Runs on |
 | --- | --- | --- | --- |
-| `stt` | 4224 | Parakeet TDT 0.6B v2 (onnx-asr); `STT_MODEL` picks another | CPU |
+| `stt-cohere` | 4230 | Cohere Transcribe 2 (2B, transformers, bf16): the default STT | GPU |
+| `stt` | 4224 | Parakeet TDT 0.6B v2 (onnx-asr); the fallback STT; `STT_MODEL` picks another | CPU |
 | `tts` | 4225 | Kokoro 82M | GPU |
 
 ```sh
@@ -183,8 +184,16 @@ Parakeet STT and Kokoro TTS run as two local containers (compose project
 ./scripts/services.sh status | logs [stt|tts] | down
 ```
 
-Speech-to-text model (`services/stt`, used by live turns, Realtime and
-`/v1/audio/transcriptions`): `STT_MODEL=parakeet-tdt-0.6b-v2` (default),
+Speech-to-text (live turns, Realtime and `/v1/audio/transcriptions`) goes to
+`VH_STT_URL`, default `http://127.0.0.1:4230`: Cohere Transcribe 2 (`services/stt-cohere`,
+English, verbatim, ~4.3 GB of GPU memory). `VH_STT_URL=http://127.0.0.1:4224` switches back
+to Parakeet. On the owner's speech it made about a quarter fewer word errors than Parakeet v2
+and answers a typical turn in ~140 ms on an idle GB10 (~550 ms with two TTS engines busy).
+`COHERE_PRECISION=fp8` runs the encoder GEMMs in FP8 from the shipped `fp8_scales`; it is
+not the default: same errors on the known-text sets, but different (some worse) text on 6
+of 104 of the owner's real turns, and no faster on the GB10.
+
+Parakeet's container (`services/stt`): `STT_MODEL=parakeet-tdt-0.6b-v2` (default),
 `parakeet-tdt-0.6b-v3`, or `transcribepsy2-0.6b` (QVAC's Parakeet v3 fine-tune; it ships
 only as NeMo, so export it once with `scripts/export_transcribepsy2.sh` into the gitignored
 `models/stt/`), then `docker compose -f services/compose.yaml up -d stt`.
@@ -258,7 +267,10 @@ network jitter doesn't starve the client's player; clients should stop playback 
 `input_audio_buffer.speech_started`. The mic is recorded next to the trace
 (`traces/session-<time>.mic.wav`, off with `VH_RECORD_AUDIO=0`). Transcripts that
 match what we were just playing (the mic hearing the speaker, `core/echo.py`) are
-dropped as `filtered: "echo"` and don't count as a turn or confirm a barge-in.
+dropped as `filtered: "echo"` and don't count as a turn or confirm a barge-in; short
+transcripts (up to 6 words) need only two consecutive matching words and half the words.
+A turn that starts while our audio plays (or within 1.5 s after) with under 250 ms of
+actual speech is dropped as `short_near_playback` (not in push to talk).
 
 Everything spoken is normalised first (`core/normalize.py`): emoji dropped; symbols
 (→ & ± × ≈ ≤), percentages, temperatures, units (200ms, 16 GB), sizes (0.6B),

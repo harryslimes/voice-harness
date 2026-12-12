@@ -70,7 +70,8 @@ FIXTURES = {
         "by the new turn's transcript, a new turn is sent.",
     },
     "empty_turn": {
-        "parts": [("pause", 0.5), ("say", "Umm."), ("pause", 0.5)],
+        # "Um." not "Umm.": Kokoro's "Umm." reads as "Amen." to Cohere Transcribe 2
+        "parts": [("pause", 0.5), ("say", "Um."), ("pause", 0.5)],
         "agent": {"replies": ["(should not be called)"]},
         "about": "A turn whose transcript is empty or filler returns to IDLE (Muse bug 1).",
     },
