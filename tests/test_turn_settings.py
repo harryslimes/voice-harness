@@ -210,3 +210,35 @@ async def test_playback_min_volume_applies_only_while_our_audio_plays():
                           agent=FakeAgent(reply=lambda t: "This is a fairly long answer. " * 3))
     assert not s.trace.of("barge_in")
     assert len(s.trace.of("vad_start")) == 2
+
+
+def test_url_patience_is_traced_from_the_first_turn(tmp_path, monkeypatch):
+    # night of 2026-12-13: was ?patience=patient in effect for the first turn? The trace
+    # now says so at session start.
+    import json
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from voice_harness import server
+
+    monkeypatch.setattr(server, "TRACE_DIR", tmp_path)
+    monkeypatch.setenv("VH_RECORD_AUDIO", "0")
+    import concurrent.futures
+    import contextlib
+
+    events: list = []
+    with contextlib.suppress(concurrent.futures.CancelledError), TestClient(server.create_app("fake")) as c, \
+            c.websocket_connect("/v1/realtime?agent=external&patience=patient&aec=client") as ws:
+        ws.send_text(json.dumps({"type": "session.update", "session": {
+            "type": "realtime", "audio": {"input": {"transcription": {"model": "parakeet-v2"}}}}}))
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            events = [json.loads(line) for f in tmp_path.glob("session-*.jsonl") for line in f.read_text().splitlines()]
+            if any(e["ev"] == "turn_settings" for e in events) and any(e["ev"] == "stt_model" for e in events):
+                break
+            time.sleep(0.2)
+    settings = [e for e in events if e["ev"] == "turn_settings"]
+    assert settings and settings[0]["initial"] is True
+    assert (settings[0]["min_silence_ms"], settings[0]["end_confidence"]) == (900, 0.8)
+    assert len(settings) == 1  # a session.update without turn_detection changes nothing

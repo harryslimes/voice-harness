@@ -38,7 +38,7 @@ from voice_harness.bridges.fake import FakeAgent
 from voice_harness.core.pipeline import VoiceConfig, build_pipeline, default_components
 from voice_harness.core.state import TurnStateTracker
 from voice_harness.core.stt_models import SwitchableSTT, UnknownSTTModel
-from voice_harness.core.turn import SETTING_KEYS, turn_settings
+from voice_harness.core.turn import SETTING_KEYS, describe, turn_settings
 from voice_harness.debug.trace import Trace
 from voice_harness.web.serializer import HarnessSerializer
 
@@ -461,6 +461,8 @@ async def run_session(
         voice=getattr(components.tts, "voice_spec", None),
         trace=str(trace_path),
     )
+    # the turn settings in effect from the first turn (later changes trace "turn_settings" too)
+    trace.emit("turn_settings", initial=True, **describe(turn_params))
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     kind = "live" if realtime is None else "realtime"
