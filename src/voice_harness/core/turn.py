@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, EndOfTurnState
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADState
@@ -52,6 +52,7 @@ from voice_harness.core.frames import (
     InterruptionResolvedFrame,
     UserTurnFrame,
 )
+from voice_harness.core.speaker import effective_threshold as speaker_threshold
 from voice_harness.core.state import CONTINUATION_STATES, State, TurnStateTracker
 from voice_harness.core.stt import BYTES_PER_MS, STTClient, STTResult
 
@@ -154,6 +155,33 @@ def describe(p: TurnParams) -> dict:
             if f.name in (*LIMITS, "manual")}
 
 
+# Speaker filter (core/speaker.py, Realtime session.update "speaker_filter"): a speech
+# segment is held back from the turn logic until its speaker is checked. First check
+# after GATE_FIRST_MS of audio from the segment's start (barge-in decides here), then
+# again every GATE_STEP_MS on the longer audio, up to GATE_LAST_MS; a segment that ends
+# sooner is checked on what there is. Rejected: speaker_rejected, and its audio counts as
+# silence. Accepted: the segment is replayed into the turn logic as if VAD had just fired.
+GATE_FIRST_MS = 1000
+GATE_STEP_MS = 500
+GATE_LAST_MS = 3000
+
+
+@dataclass
+class _Gate:
+    start: float  # trace time the speech began
+    preroll: bytes  # pre-roll when VAD fired (ends with the frame that fired it)
+    frames: list[bytes] = field(default_factory=list)  # frames from the one that fired VAD on
+    next_ms: int = GATE_FIRST_MS
+    rejected: bool = False
+    best: float | None = None
+
+    def audio(self) -> bytes:
+        return self.preroll + b"".join(self.frames[1:])
+
+    def ms(self) -> float:
+        return sum(len(f) for f in self.frames) / BYTES_PER_MS
+
+
 class TurnProcessor(FrameProcessor):
     def __init__(
         self,
@@ -166,6 +194,10 @@ class TurnProcessor(FrameProcessor):
         **kwargs,
     ):
         super().__init__(**kwargs)
+        # core.speaker.SpeakerFilter (anything with enabled, threshold, view(), score(pcm)),
+        # when the client turns it on
+        self._speaker_filter = None
+        self._gate: _Gate | None = None
         self._tracker = tracker
         self._trace = tracker.trace
         self._stt = stt
@@ -280,19 +312,25 @@ class TurnProcessor(FrameProcessor):
             self._preroll_bytes -= len(self._preroll.popleft())
         if self._segment is not None:
             self._segment.extend(audio)
-        if self._p.manual:
-            self._manual_buf.extend(audio)
-            if len(self._manual_buf) > MANUAL_MAX_MS * BYTES_PER_MS:
-                del self._manual_buf[: len(self._manual_buf) - MANUAL_MAX_MS * BYTES_PER_MS]
-        if self._segment is not None:
             self._maybe_partial(len(audio))
 
-        if not self._speaking and self._p.playback_min_volume is not None:
+        if not self._speaking and self._gate is None and self._p.playback_min_volume is not None:
             playing = self._tracker.echo.near_playback(self._trace.now())
             if playing != self._vad_playback:  # switch only between speech segments
                 self._vad_playback = playing
                 self._apply_vad()
         vad_state = await self._vad.analyze_audio(audio)
+        if self._gate is not None or (not self._speaking and self._filter_on()):
+            await self._gate_frame(audio, vad_state)
+            return
+        if self._p.manual:
+            self._manual_buf.extend(audio)
+            if len(self._manual_buf) > MANUAL_MAX_MS * BYTES_PER_MS:
+                del self._manual_buf[: len(self._manual_buf) - MANUAL_MAX_MS * BYTES_PER_MS]
+        await self._step(audio, vad_state)
+
+    async def _step(self, audio: bytes, vad_state: VADState) -> None:
+        """VAD edges, Smart Turn's buffer and the silence timers for one frame."""
         if not self._speaking and vad_state == VADState.SPEAKING:
             self._speaking = True
             self._segment = bytearray(b"".join(self._preroll))
@@ -303,6 +341,9 @@ class TurnProcessor(FrameProcessor):
             self._speaking = False
             await self._on_vad_stop()
 
+        self._silence_step(audio)
+
+    def _silence_step(self, audio: bytes) -> None:
         self._smart_turn.append_audio(audio, self._speaking)  # its buffer; its timeout is ours (setup)
         if self._speaking or self._p.manual:
             return
@@ -316,6 +357,87 @@ class TurnProcessor(FrameProcessor):
             self._timed_out = True
             self._end_pending = None
             self._end_of_turn("smart_turn_timeout")
+
+    # -- speaker filter ---------------------------------------------------
+    def _filter_on(self) -> bool:
+        f = self._speaker_filter
+        return f is not None and f.enabled
+
+    def set_speaker_filter(self, flt) -> None:
+        """Turn the speaker filter on (a core.speaker.SpeakerFilter) or off (None)."""
+        self._speaker_filter = flt
+        self._trace.emit("speaker_filter", **(flt.view() if flt is not None else {"enabled": False}))
+
+    async def _score(self, pcm: bytes) -> float:
+        return float(await asyncio.to_thread(self._speaker_filter.score, pcm))
+
+    async def _gate_frame(self, audio: bytes, vad_state: VADState) -> None:
+        """Hold a speech segment back until its speaker is known (see GATE_FIRST_MS)."""
+        g = self._gate
+        if g is None:
+            if vad_state != VADState.SPEAKING:  # no speech: as usual
+                if self._p.manual:
+                    self._manual_buf.extend(audio)
+                await self._step(audio, vad_state)
+                return
+            g = self._gate = _Gate(start=self._trace.now() - self._vad.params.start_secs,
+                                   preroll=b"".join(self._preroll))
+        g.frames.append(audio)
+        ended = vad_state == VADState.QUIET
+        if g.rejected:  # someone else: their audio is silence to us
+            if ended or not self._filter_on():
+                self._gate = None
+            self._silence_step(bytes(len(audio)))
+            return
+        if not self._filter_on():  # turned off mid-segment: let it through
+            await self._gate_accept(g, ended)
+            return
+        ms = g.ms() + self._vad.params.start_secs * 1000
+        if not ended and ms < g.next_ms:
+            return  # still listening; silence timers wait for the verdict
+        # from just before the speech began (most of the pre-roll is silence)
+        lead = int((self._vad.params.start_secs * 1000 + 100) * BYTES_PER_MS) // 2 * 2
+        pcm = g.audio()[max(0, len(g.preroll) - lead):]
+        t0 = self._trace.now()
+        score = await self._score(pcm)
+        took = round((self._trace.now() - t0) * 1000, 1)
+        g.best = score if g.best is None else max(g.best, score)
+        th = speaker_threshold(self._speaker_filter.threshold, len(pcm) / BYTES_PER_MS / 1000)
+        if score >= th:
+            self._trace.emit("speaker_accepted", score=round(score, 3), threshold=round(th, 3),
+                             audio_ms=round(ms), embed_ms=took, state=self._tracker.state.value)
+            await self._gate_accept(g, ended)
+            return
+        if not ended and ms < GATE_LAST_MS:
+            g.next_ms = int(ms) + GATE_STEP_MS
+            return
+        g.rejected = True
+        self._trace.emit("speaker_rejected", score=round(g.best, 3), threshold=round(th, 3),
+                         audio_ms=round(ms), embed_ms=took, state=self._tracker.state.value)
+        if ended:
+            self._gate = None
+        for f in g.frames:  # the held-back audio, as silence
+            self._silence_step(bytes(len(f)))
+
+    async def _gate_accept(self, g: _Gate, ended: bool) -> None:
+        """The owner: replay the held-back segment as if VAD had fired at its start."""
+        self._gate = None
+        if self._p.manual:
+            self._manual_buf.extend(b"".join(g.frames))
+        self._speaking = True
+        self._segment = bytearray(g.audio())
+        self._seg_pre = len(g.preroll)
+        self._seg_start = g.start
+        await self._on_vad_start()
+        last = g.frames[-1] if ended else None
+        for f in g.frames[:-1] if ended else g.frames:
+            self._smart_turn.append_audio(f, True)
+        if ended:
+            self._speaking = False
+            await self._on_vad_stop()
+            self._silence_step(last)
+        else:
+            self._maybe_partial(len(self._segment) - self._seg_pre)
 
     async def _on_vad_start(self) -> None:
         t = self._tracker
@@ -383,6 +505,8 @@ class TurnProcessor(FrameProcessor):
         kind = msg.get("type")
         if isinstance(msg.get("turn_settings"), dict):  # Realtime session.update (any message type)
             self.apply_settings(msg["turn_settings"])
+        if "speaker_filter" in msg:  # Realtime session.update speaker_filter: a SpeakerFilter or None
+            self.set_speaker_filter(msg["speaker_filter"])
         if kind == "turn_commit" and self._p.manual:
             self.commit()
         elif kind == "turn_clear" and self._p.manual:

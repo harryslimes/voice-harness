@@ -39,6 +39,13 @@ Unprompted speech (no user turn needed), spoken once the session is idle:
   external.say.interrupted {"id", "heard"}  the user cut it off
   error code "turn_not_waiting"                   reply text for a turn that is no longer waiting
 
+Speaker filter (core/speaker.py, web/speaker_api.py for enrolment):
+  session.update {"speaker_filter": {"profile_id", "enabled": true, "threshold"?}}
+      respond only to the enrolled speaker; {"enabled": false} or null turns it off.
+      Errors: unknown_speaker_profile, invalid_speaker_filter, speaker_verification_unavailable.
+  input_audio_buffer.speaker_rejected {"score", "threshold", "audio_ms"}  per segment of
+      someone else's speech: not transcribed, not committed, no barge-in
+
 Server -> client events sent:
   session.created / session.updated, error
   input_audio_buffer.speech_started / speech_stopped / committed
@@ -90,7 +97,7 @@ PIPELINE_IN_RATE = 16000
 REALTIME_EVENTS = {
     "vad_start", "vad_stop", "bridge_send", "tts_text", "bot_started", "bot_stopped",
     "reply_end", "barge_in", "reply_cancelled", "agent_error", "agent_says", "stt_partial", "commit_ignored",
-    "turn_end", "stt_final", "interruption_confirmed", "stt_fallback",
+    "turn_end", "stt_final", "interruption_confirmed", "stt_fallback", "speaker_rejected",
 }
 
 BETA_NAMES = {
@@ -166,8 +173,9 @@ class RealtimeSerializer(FrameSerializer):
     def __init__(self, *, model: str, voice: str, send: Callable[[str], Awaitable[None]],
                  beta: bool = False, on_session: Callable[[dict], None] | None = None,
                  external=None, record_mic=None, turn_params: TurnParams | None = None,
-                 stt: SwitchableSTT | None = None):
+                 stt: SwitchableSTT | None = None, speaker=None):
         super().__init__()
+        self._speaker = speaker  # web.speaker_api.SpeakerService: session.update speaker_filter
         self._stt = stt  # the connection's speech-to-text model (session.audio.input.transcription)
         self.turn_params = turn_params or TurnParams()  # patience / push to talk, as in effect
         # The mic as we received it (16 kHz), next to the trace, so a phantom turn can be listened to.
@@ -340,6 +348,9 @@ class RealtimeSerializer(FrameSerializer):
                              item_id=self._next_user_item())]
         if ev == "barge_in":
             return self._cancelled()
+        if ev == "speaker_rejected":  # someone else spoke: ignored (speaker_filter)
+            return [self._ev("input_audio_buffer.speaker_rejected", score=e.get("score"),
+                             threshold=e.get("threshold"), audio_ms=e.get("audio_ms"))]
         if ev == "stt_fallback":  # the chosen model failed: this connection now uses the default
             self.session["audio"]["input"]["transcription"] = {"model": e.get("model")}
             return [self._ev("error", error={
@@ -476,6 +487,8 @@ class RealtimeSerializer(FrameSerializer):
                         "type": "invalid_request_error", "code": "unknown_transcription_model",
                         "param": "session.audio.input.transcription.model", "message": str(e)}))
                 self.session["audio"]["input"]["transcription"] = {"model": self._stt.model}
+            if "speaker_filter" in s:
+                await self._speaker_filter(s["speaker_filter"], message)
             if self._on_session is not None:
                 self._on_session(self.session)
             await self._send(self._ev("session.updated", session=self.session))
@@ -513,6 +526,25 @@ class RealtimeSerializer(FrameSerializer):
                 "type": "invalid_request_error", "code": "unsupported",
                 "message": "text replies need ?agent=external; otherwise speak instead"}))
         return None
+
+    async def _speaker_filter(self, spec, message: dict) -> None:
+        """session.update ``speaker_filter`` {"profile_id", "enabled", "threshold"?}: respond
+        only to the enrolled speaker. Others' speech is not transcribed or committed and is
+        no barge-in; each such segment gets input_audio_buffer.speaker_rejected {score}."""
+        from voice_harness.web.speaker_api import FilterError
+
+        try:
+            if self._speaker is None:
+                raise FilterError("speaker verification is unavailable on this server",
+                                  "speaker_verification_unavailable")
+            flt = self._speaker.filter_for(spec)
+        except FilterError as e:
+            await self._send(self._ev("error", error={"type": "invalid_request_error", "code": e.code,
+                                                      "param": "session.speaker_filter", "message": str(e)}))
+            return
+        message["speaker_filter"] = flt
+        self.session["speaker_filter"] = flt.view() if flt is not None else {
+            "profile_id": (spec or {}).get("profile_id") if isinstance(spec, dict) else None, "enabled": False}
 
     # ---- external agent ------------------------------------------------------------------
     async def _external_say(self, msg: dict, kind: str) -> Frame | None:

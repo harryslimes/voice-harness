@@ -197,6 +197,66 @@ recording works too: drop in a WAV and a spec.
 uv run python -m voice_harness.debug.live traces/replay/barge_in.jsonl   # c = copy trace (OSC 52), q = quit
 ```
 
+### Speaker verification (respond only to the owner)
+
+Optional, per Realtime connection: enrol the owner's voice once, then the server ignores
+everyone else (partner, kids, TV). `core/speaker.py` has the model and profiles,
+`web/speaker_api.py` the HTTP side, `core/turn.py` the gate.
+
+- **Model**: WeSpeaker ECAPA-TDNN (512 channels, VoxCeleb2, large-margin fine-tuned), its
+  25 MB ONNX export, pinned by revision + sha256 and fetched to `~/.cache/voice-harness/`
+  on first start. It runs on the CPU with onnxruntime (2 threads); the 80-bin Kaldi
+  features are computed in numpy (same as `torchaudio.compliance.kaldi.fbank`), so there
+  is no torch dependency. One embedding takes 5–6 ms wall / ~10 ms CPU for 1 s of
+  audio, ~16 ms / ~30 ms for 3 s.
+- **Profiles**: the normalised mean of embeddings of 1 s chunks of the enrolment speech,
+  stored as JSON under `state/speaker/` (`VH_SPEAKER_DIR`; embeddings only, no audio).
+  A segment matches when its cosine similarity to that centroid reaches the threshold
+  (default 0.35, `VH_SPEAKER_THRESHOLD`, or per session). `VH_SPEAKER_VERIFICATION=0`
+  turns the feature off.
+
+```
+GET    /v1/capabilities           {"speaker_verification": {"available": true, "min_enroll_seconds": 20, ...}}
+POST   /v1/speaker/profiles       multipart "clip" (repeatable), 16 kHz mono PCM16 WAV
+                                  -> {"profile_id", "seconds", "quality": good|too_short|noisy, "message"}
+GET    /v1/speaker/profiles/{id}  its info;  DELETE removes it
+POST   /v1/speaker/verify         multipart "profile_id" + one "clip" -> {"match", "score", "threshold"}
+```
+
+On `/v1/realtime`, `session.update` with `"speaker_filter": {"profile_id": "...",
+"enabled": true, "threshold"?: 0.35}` turns it on (`"enabled": false` or `null` off). Each
+VAD speech segment is then held back until its speaker is checked: first after 1.0 s of
+speech, again every 0.5 s on the longer audio up to 3 s, or at the segment's end if it is
+shorter (judged against a threshold up to 0.1 lower for 0.5 s of audio). The owner's
+segment is replayed into the turn logic as if VAD had just fired, so turns, partials,
+continuation and barge-in work as before; anyone else's is treated as silence (not
+transcribed, not committed, no barge-in) and the client gets
+`input_audio_buffer.speaker_rejected {"score", "threshold", "audio_ms"}` once per segment.
+
+Costs: barge-in and `speech_started` come ~0.8 s later than without the filter (decided at
+1 s of speech instead of the VAD's 0.2 s); the end of a turn is not delayed (segments over
+1 s are decided before they end; shorter ones add one embedding, ~10 ms). CPU: one to
+five embeddings per segment, ~1–2% of one core in a conversation.
+
+Measured with `scripts/speaker_eval.py` (owner: 1,431 segments of the author's real
+microphone audio from 69 sessions, enrolled from 33 s in two early sessions and tested on
+400 segments from other days; impostors: 10 Kokoro voices from this server plus a real
+recording of a woman, 127 clips), at the default 0.35:
+
+| | false accepts | false rejects |
+|---|---|---|
+| turns (the gate as built, up to 3 s) | 0 / 127 | 2.5% |
+| barge-in, decided at the first check (1.0 s) | 0 / 127 | 9% |
+| short owner segments (< 1 s, median 0.75 s: "yes", "stop") | 0 / 120 (cut to 0.5–1 s) | 21% |
+
+Equal error rates: 7% at 0.5 s of audio, 2.6% at 0.8 s, 1.7% at 1.0 s, 1.5% at 1.5 s
+or more. The impostors are easy ones (synthetic voices, one real woman, highest score
+0.33); a real person of the same sex and age as the owner will score higher, so if
+someone gets through, raise the threshold for that session (0.4–0.45 costs the owner
+4–10% of turns). `tests/test_speaker.py` covers the API, the gate (synthetic voices) and
+the real model on three TTS voices (`tests/fixtures/speaker`,
+`scripts/make_speaker_fixtures.py`).
+
 ## Development
 
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).

@@ -99,6 +99,9 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 
     add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_models)
     add_pronunciation_api(app, cfg.tts_backends, cfg.tts_default)
+    from voice_harness.web.speaker_api import add_speaker_api
+
+    speaker_svc = add_speaker_api(app)
     from voice_harness.web.manage import add_manage
 
     add_manage(app, backends=cfg.tts_backends, default_voice=cfg.tts_default, stt_models=cfg.stt_models,
@@ -352,7 +355,8 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
             await websocket.close(code=1008)
             return
         await run_session(websocket, kind, cfg, model=model, voice=voice,
-                          realtime={"beta": q.get("compat") == "beta", "turn": turn, "stt": stt})
+                          realtime={"beta": q.get("compat") == "beta", "turn": turn, "stt": stt,
+                                    "speaker": speaker_svc})
 
     return app
 
@@ -416,6 +420,7 @@ async def run_session(
             record_mic=trace_path.with_suffix(".mic.wav") if record else None,
             turn_params=turn_params,
             stt=stt,
+            speaker=realtime.get("speaker"),
         )
         if agent_kind == "external":
             agent.notify = serializer.external_notify
