@@ -208,7 +208,7 @@ async function loadModels() {
   if (!models.length) return;
   const sel = $("model");
   sel.innerHTML = "";
-  // group by LiteLLM prefix ("gx10/...", "rtx5090/...", unprefixed)
+  // group by LiteLLM prefix ("host-a/...", "host-b/...", unprefixed)
   const groups = new Map();
   for (const m of models) {
     const g = m.includes("/") ? m.split("/")[0] : "models";

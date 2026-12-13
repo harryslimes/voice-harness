@@ -85,8 +85,8 @@ async def test_stream_stops_once_interruption_confirmed():
 async def test_list_chat_models_filters_non_chat():
     from voice_harness.bridges.openai_compat import list_chat_models
 
-    ids = ["deepseek-v4-flash", "bge-m3", "gx10/gpt-image-1", "gx10/tts-1", "gx10/whisper-1",
-           "Qwen4-35B-A3B", "gx10/gpt-4o-mini-transcribe", "gx10/gpt-5.4-mini", "rtx5090/embed"]
+    ids = ["deepseek-v4-flash", "bge-m3", "host-a/gpt-image-1", "host-a/tts-1", "host-a/whisper-1",
+           "Qwen4-35B-A3B", "host-a/gpt-4o-mini-transcribe", "host-a/gpt-5.4-mini", "host-b/embed"]
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/model/info":  # not a LiteLLM proxy: no route info
@@ -95,7 +95,7 @@ async def test_list_chat_models_filters_non_chat():
         return httpx.Response(200, json={"data": [{"id": i} for i in ids]})
 
     got = await list_chat_models("http://x/v1", "k", transport=httpx.MockTransport(handler))
-    assert got == ["deepseek-v4-flash", "gx10/gpt-5.4-mini", "Qwen4-35B-A3B"]
+    assert got == ["deepseek-v4-flash", "host-a/gpt-5.4-mini", "Qwen4-35B-A3B"]
 
 
 async def test_list_chat_models_drops_dead_litellm_routes():
@@ -103,7 +103,7 @@ async def test_list_chat_models_drops_dead_litellm_routes():
 
     info = [
         {"model_name": "deepseek-v4-flash", "litellm_params": {"model": "deepseek/deepseek-v4-flash"}},
-        {"model_name": "gx10/gpt-4o", "litellm_params": {"model": "openai/gpt-4o", "api_base": "http://dead:8000/v1"}},
+        {"model_name": "host-a/gpt-4o", "litellm_params": {"model": "openai/gpt-4o", "api_base": "http://dead:8000/v1"}},
         {"model_name": "Qwen4-35B-A3B", "litellm_params": {"model": "openai/Qwen4-35B-A3B", "api_base": "http://up:8092/v1"}},
         {"model_name": "old-qwen", "litellm_params": {"model": "openai/gone", "api_base": "http://up:8092/v1"}},
         {"model_name": "keyed", "litellm_params": {"model": "openai/x", "api_base": "http://auth:1/v1"}},

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy to the LIVE voice server (127.0.0.1:8770, John's Orca sessions) on purpose:
+# Deploy to the LIVE voice server (127.0.0.1:8770, where real sessions run) on purpose:
 # fast-forward the live checkout to the dev branch, wait until no session is active,
 # then restart voice-harness-serve once. Develop and test on the dev instance first
 # (scripts/dev.sh, port 8771); never restart the live server while developing.

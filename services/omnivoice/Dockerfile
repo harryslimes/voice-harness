@@ -1,5 +1,5 @@
 # OmniVoice (k2-fsa) zero-shot TTS on GPU: voice cloning, voice design, auto voice.
-# Uses the PyTorch build already on gx10 (GB10 / CUDA 13). OmniVoice and
+# Uses the PyTorch build already on the GB10 host (CUDA 13). OmniVoice and
 # torchaudio go in with --no-deps so pip cannot replace that torch; inference
 # only needs the dependencies listed explicitly here.
 FROM nvcr.io/nvidia/pytorch:26.07-py3

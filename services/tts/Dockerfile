@@ -1,5 +1,5 @@
 # Kokoro 82M TTS on GPU. Base image matches the PyTorch build already used on
-# gx10 (GB10 / CUDA 13); Muse used 25.05, which predates GB10 support.
+# the GB10 host (CUDA 13); Muse used 25.05, which predates GB10 support.
 FROM nvcr.io/nvidia/pytorch:26.07-py3
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng libsndfile1 curl \

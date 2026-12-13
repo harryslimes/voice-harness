@@ -61,7 +61,7 @@ def test_short_muffled_fragment_is_echo():
     g.new_reply()
     g.sentence(31.52, "The speech cleanup: emojis dropped, and symbols and units said properly.")
     g.sentence(35.4, "There's also a pronunciation list you can edit in the browser, "
-                     "which already has \"gx10\" as \"G X ten\".")
+                     "which already has \"nginx\" as \"engine X\".")
     g.sentence(40.6, "So the plugin side is now unblocked for all of those.")
     g.playing(100.0)
     g.stopped(138.85)

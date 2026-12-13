@@ -1,5 +1,5 @@
 # VoxCPM2 (openbmb, 2B, 48 kHz) streaming TTS on GPU.
-# Same approach as services/omnivoice: the PyTorch build already on gx10
+# Same approach as services/omnivoice: the PyTorch build already on the GB10 host
 # (proper GB10 / sm_121 support), voxcpm and torchaudio installed --no-deps so
 # pip cannot replace it. VoxCPM2 loads audio with librosa, so no torchcodec.
 FROM nvcr.io/nvidia/pytorch:26.07-py3

@@ -5,7 +5,7 @@
 
 Browsers only allow the microphone on https:// or http://localhost. From
 another machine on the tailnet either forward the port over SSH
-(ssh -L 8770:localhost:8770 gx10, then open http://localhost:8770) or serve
+(ssh -L 8770:localhost:8770 <server>, then open http://localhost:8770) or serve
 over HTTPS (--ssl-certfile/--ssl-keyfile, e.g. from `tailscale cert`).
 
 Each session writes a trace to traces/session-<time>.jsonl; watch it with

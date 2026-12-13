@@ -16,7 +16,38 @@ reply; you can keep talking or cut in.
   build, pinned by revision + sha256 and fetched to `~/.cache/voice-harness/` on
   first use; `VOICE_HARNESS_SMART_TURN=cpu` falls back to Pipecat's bundled int8).
 
-Status: early — see `BRIEF.md` for the plan and milestone.
+Status: early, in daily use by its author. `BRIEF.md` has the original plan.
+
+## Setup
+
+You need [uv](https://docs.astral.sh/uv/) (it fetches Python 3.12) and one of:
+
+- **Linux with an NVIDIA GPU**: Docker with the NVIDIA Container Toolkit. The model
+  containers build on NVIDIA's PyTorch image (`nvcr.io/nvidia/pytorch`, CUDA 13; built
+  and tested on a GB10/DGX Spark, arm64). Kokoro plus Cohere Transcribe 2 need roughly
+  6 GB of GPU memory; the other voice engines are optional.
+- **An Apple Silicon Mac** (no Docker): `scripts/mac.sh install` runs everything natively
+  (MLX / Core ML) as launchd agents; see the comment at the top of `scripts/mac.sh`.
+  The Mac setup runs the server with `--agent fake`, for use as a voice server for
+  other clients (`/v1/realtime?agent=external`, `/v1/audio/speech`).
+
+Linux, step by step:
+
+```sh
+uv sync
+docker compose -f services/compose.yaml up -d --build stt-cohere stt tts   # STT + Kokoro
+./scripts/services.sh smoke                     # TTS -> STT round trip
+cp local.env.example local.env                  # an OpenAI-compatible endpoint, model and key
+./scripts/serve.sh                              # http://127.0.0.1:8770 (or --agent fake)
+```
+
+Model weights download from Hugging Face on first start (into a Docker volume), so the
+first start takes a while. `./scripts/services.sh up` builds and starts every engine in
+`services/compose.yaml` (OmniVoice, VoxCPM2, Breeze too: much more GPU memory). Cloned
+voices are yours to supply: `uv run python scripts/add_voice.py clip.wav NAME` writes
+`voices/NAME.wav` + `.txt` (gitignored) for OmniVoice. The VoxCPM2 and Breeze default
+voices (`clone:her`, `clone:her_soft`) expect such clips under those names; without any
+clips, use Kokoro's voices or OmniVoice's designed (`design:...`) voices.
 
 ## Layout
 
@@ -31,7 +62,7 @@ tests/
 ## Talking to it
 
 ```sh
-./scripts/services.sh up        # Parakeet + Kokoro
+./scripts/services.sh up        # every model container (see Setup for a smaller set)
 cp local.env.example local.env  # agent endpoint, model, key (gitignored)
 ./scripts/serve.sh              # --agent openai on 127.0.0.1:8770; ./scripts/serve.sh --agent fake for no LLM
 ```
@@ -150,7 +181,8 @@ uv run ruff check .
 ### The live server is in use: develop on a dev instance, deploy on purpose
 
 The voice server on port 8770 (`voice-harness-serve`, run from `~/Projects/voice-harness`)
-is in use all day through the Orca plugin; every restart drops the owner's voice session.
+may be in use (e.g. through a voice plugin); every restart drops the voice session.
+This is how the author's machine is set up; adapt the paths and unit names.
 So:
 
 - **Never restart the live server while developing.** Work in the git worktree
@@ -169,8 +201,8 @@ So:
 
 ## Model services
 
-Parakeet STT and Kokoro TTS run as two local containers (compose project
-`voice-harness`, bound to 127.0.0.1):
+The core models run as local containers (compose project `voice-harness`, bound to
+127.0.0.1):
 
 | Service | Port | Model | Runs on |
 | --- | --- | --- | --- |
@@ -310,6 +342,12 @@ multipliers (2x), ranges (10–20) and currency read out; plus a pronunciation l
 `state/pronunciations.txt` (`written = spoken` per line, re-read on change), editable at
 `/settings/pronunciations` (also `GET/PUT /v1/pronunciations`, and
 `POST /v1/audio/normalize` to preview). Clients still see the original text.
+Ellipses (… or ...) are dropped mid-sentence and become a full stop at the end (OmniVoice
+paused for most of a second on them); Kokoro keeps them as a short pause. Rules are a
+default set (`DEFAULT`) plus per-engine overrides (`PROFILES`), keyed by backend name, a
+variant such as `omnivoice/mlx` (set with `VH_TTS_PROFILES=omnivoice=omnivoice/mlx`;
+it inherits `omnivoice`'s rules), or a voice (`omnivoice|clone:her`). An override lists
+only what it changes: `Profile(ellipsis="keep", symbols={"&": " plus "})`.
 
 Dictation: OpenAI-compatible `POST /v1/audio/transcriptions` (multipart `file`: wav,
 webm/opus, ogg, mp4/m4a, mp3, flac; `response_format` json | text | verbose_json)

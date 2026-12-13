@@ -1,7 +1,7 @@
 """AgentBridge for any OpenAI-compatible chat completions endpoint (LiteLLM, vLLM, ...).
 
 Configuration (env or constructor):
-  VH_AGENT_BASE_URL  e.g. http://fedora.<tailnet>.ts.net:4000/v1
+  VH_AGENT_BASE_URL  e.g. http://<litellm-host>:4000/v1
   VH_AGENT_MODEL     model name as the endpoint knows it
   VH_AGENT_API_KEY   bearer token (optional for endpoints without auth)
 
