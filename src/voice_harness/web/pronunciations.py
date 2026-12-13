@@ -72,8 +72,10 @@ def add_pronunciation_api(app: FastAPI, backends: dict[str, TTSBackend], default
             body = await request.json()
         except ValueError:
             return JSONResponse({"error": {"message": "body must be JSON"}}, status_code=400)
-        name, _ = parse_voice(str(body.get("voice") or ""), backends, default_voice)
-        return {"spoken": speakable(str(body.get("input") or ""), name), "backend": name}
+        name, voice = parse_voice(str(body.get("voice") or ""), backends, default_voice)
+        profile = backends[name].text_profile
+        return {"spoken": speakable(str(body.get("input") or ""), profile, voice), "backend": name,
+                "profile": profile}
 
     @app.get("/settings/pronunciations")
     async def pronunciations_page():
@@ -104,7 +106,7 @@ One entry per line, <code>written = spoken</code>; whole words, any case. Saved 
 <div><button id=save>Save</button><span id=msg></span></div>
 <p id=keyrow hidden><input type=text id=key placeholder="API key (VH_SPEECH_API_KEY)"></p>
 <h2>Try it</h2>
-<input type=text id=try value="It's 20°C → great 👍 &amp; the gx10 loaded 0.6B in 200ms (~2.1x faster)">
+<input type=text id=try value="It's 20°C → great 👍 &amp; the nginx box loaded 0.6B in 200ms (~2.1x faster)">
 <div><button id=preview>Show what's spoken</button><button id=listen>Listen</button>
 <input type=text id=voice value="{{VOICE}}" style="width:18rem" title="voice id"></div>
 <pre id=out></pre><audio id=audio controls hidden></audio>

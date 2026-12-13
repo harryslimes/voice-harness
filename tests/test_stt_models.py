@@ -133,6 +133,8 @@ def test_tts_backend_env_overrides():
     base = VoiceConfig().tts_backends
     out = tts_backends_from_env(base, {"VH_TTS_URLS": "omnivoice=http://h:1",
                                        "VH_TTS_EXTRA": "omnivoice-torch=omnivoice@http://h:2",
-                                       "VH_TTS_TITLES": "omnivoice=OmniVoice (MLX)"})
+                                       "VH_TTS_TITLES": "omnivoice=OmniVoice (MLX)",
+                                       "VH_TTS_PROFILES": "omnivoice=omnivoice/mlx"})
     assert out["omnivoice"].url == "http://h:1" and out["omnivoice"].title == "OmniVoice (MLX)"
+    assert out["omnivoice"].text_profile == "omnivoice/mlx" and out["kokoro"].text_profile == "kokoro"
     assert out["omnivoice-torch"].url == "http://h:2"

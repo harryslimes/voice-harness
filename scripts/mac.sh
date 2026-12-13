@@ -68,7 +68,7 @@ write_plist() {
   line="$(cmd_for "$name")"
   local envsrc=""
   if [[ $name == serve ]]; then
-    envsrc="export VH_STT_MODELS=\"$(stt_models)\" VH_STT_DEFAULT=cohere-2 VH_TTS_TITLES=\"omnivoice=OmniVoice (MLX)\"; [ -f \"$STATE/mac.env\" ] && set -a && . \"$STATE/mac.env\" && set +a; "
+    envsrc="export VH_STT_MODELS=\"$(stt_models)\" VH_STT_DEFAULT=cohere-2 VH_TTS_TITLES=\"omnivoice=OmniVoice (MLX)\" VH_TTS_PROFILES=omnivoice=omnivoice/mlx; [ -f \"$STATE/mac.env\" ] && set -a && . \"$STATE/mac.env\" && set +a; "
   fi
   cat > "$AGENTS/$label.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

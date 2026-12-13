@@ -38,6 +38,11 @@ class TTSBackend:
     label: str = ""  # display name for a fixed-voice backend (voxcpm)
     gen_speed: float | None = None  # streaming backends: expected audio s per wall s (rate model prior)
     title: str = ""  # display name of the engine, for voice pickers (GET /v1/audio/voices)
+    profile: str = ""  # text normalisation rules (core/normalize.py PROFILES); "" = the name
+
+    @property
+    def text_profile(self) -> str:
+        return self.profile or self.name
 
 
 # Learned generation speed per streaming backend, shared by all sessions in this
@@ -115,7 +120,8 @@ class HttpTTSService(TTSService):
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         backend = self._backends[self._backend]
-        spoken = speakable(text, self._backend)  # core/normalize.py: emoji, symbols, units, pronunciations
+        # core/normalize.py: emoji, symbols, ellipses, units, pronunciations; per-engine rules
+        spoken = speakable(text, backend.text_profile, self._voice)
         if spoken != text and self._trace is not None:
             self._trace.emit("tts_normalized", text=text, spoken=spoken)
         if not spoken:

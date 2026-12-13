@@ -33,8 +33,9 @@ from voice_harness.core.turn_analyzer import make_smart_turn
 def tts_backends_from_env(backends: dict[str, TTSBackend], env=None) -> dict[str, TTSBackend]:
     """Apply VH_TTS_URLS ("name=url,..." moves a backend), VH_TTS_EXTRA ("new=base@url,..."
     adds a copy of backend ``base`` at ``url``, e.g. omnivoice-torch=omnivoice@http://127.0.0.1:4236)
-    and VH_TTS_TITLES ("name=Title,..." renames an engine in voice pickers, e.g. the Mac's
-    omnivoice=OmniVoice (MLX); voice ids stay the same)."""
+    VH_TTS_TITLES ("name=Title,..." renames an engine in voice pickers, e.g. the Mac's
+    omnivoice=OmniVoice (MLX); voice ids stay the same) and VH_TTS_PROFILES ("name=profile,..."
+    picks the text normalisation rules, e.g. the Mac's omnivoice=omnivoice/mlx; core/normalize.py)."""
     env = os.environ if env is None else env
     out = dict(backends)
     for part in filter(None, (p.strip() for p in env.get("VH_TTS_URLS", "").split(","))):
@@ -55,6 +56,11 @@ def tts_backends_from_env(backends: dict[str, TTSBackend], env=None) -> dict[str
         if name.strip() not in out or not title.strip():
             raise ValueError(f"VH_TTS_TITLES: unknown backend or missing title in {part!r}")
         out[name.strip()] = dataclasses.replace(out[name.strip()], title=title.strip())
+    for part in filter(None, (p.strip() for p in env.get("VH_TTS_PROFILES", "").split(","))):
+        name, _, profile = part.partition("=")
+        if name.strip() not in out or not profile.strip():
+            raise ValueError(f"VH_TTS_PROFILES: unknown backend or missing profile in {part!r}")
+        out[name.strip()] = dataclasses.replace(out[name.strip()], profile=profile.strip())
     return out
 
 

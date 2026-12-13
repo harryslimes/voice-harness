@@ -2,7 +2,15 @@
 
 import pytest
 
-from voice_harness.core.normalize import Pronunciations, normalize, parse_pronunciations
+from voice_harness.core import normalize as norm
+from voice_harness.core.normalize import (
+    DEFAULT,
+    Profile,
+    Pronunciations,
+    normalize,
+    parse_pronunciations,
+    profile_for,
+)
 
 
 @pytest.mark.parametrize("text, spoken", [
@@ -29,7 +37,7 @@ from voice_harness.core.normalize import Pronunciations, normalize, parse_pronun
     ("A £2.5bn deal", "A 2.5 billion pounds deal"),
     ("issue #42", "issue number 42"),
     ("x ≤ 3", "x less than or equal to 3"),
-    ("Wait… really?", "Wait... really?"),
+    ("Wait… really?", "Wait really?"),
     ("e.g. this, i.e. that, etc.", "for example this, that is that, et cetera"),
     ("cats vs. dogs", "cats versus dogs"),
 ])
@@ -49,14 +57,14 @@ def test_leaves_ordinary_text_alone(text):
 
 def test_user_file_wins_and_reloads(tmp_path):
     f = tmp_path / "p.txt"
-    f.write_text("# mine\ngx10 = G X ten\n👍 = thumbs up\ne.g. = for instance\n", encoding="utf-8")
+    f.write_text("# mine\nnginx = engine X\n👍 = thumbs up\ne.g. = for instance\n", encoding="utf-8")
     p = Pronunciations(path=f)
-    assert normalize("The GX10 is up 👍, e.g. now", pronunciations=p) == "The G X ten is up thumbs up, for instance now"
-    assert normalize("gx100 stays", pronunciations=p) == "gx100 stays"  # whole words only
+    assert normalize("The NGINX is up 👍, e.g. now", pronunciations=p) == "The engine X is up thumbs up, for instance now"
+    assert normalize("nginxs stays", pronunciations=p) == "nginxs stays"  # whole words only
     import os
     f.write_text("Orca = Orker\n", encoding="utf-8")
     os.utime(f, (1, 1))  # a different mtime, as an edit makes
-    assert normalize("Orca and gx10", pronunciations=p) == "Orker and gx10"
+    assert normalize("Orca and nginx", pronunciations=p) == "Orker and nginx"
 
 
 def test_parse_reports_bad_lines():
@@ -72,5 +80,54 @@ def test_stray_full_stops_are_not_spoken():
     assert normalize(" ?! Right.") == "Right."
     assert normalize(".") == ""
     assert normalize(".5 GB left") == ".5 gigabytes left"
-    assert normalize("...and then") == "...and then"
-    assert normalize("Wait... what?") == "Wait... what?"
+    assert normalize("...and then") == "and then"
+    assert normalize("Wait... what?") == "Wait what?"
+
+
+NO_FILE = Pronunciations(path="/nonexistent")
+
+
+@pytest.mark.parametrize("text, spoken", [
+    # live trace 20261213-021317: OmniVoice paused for most of a second on "Sent to …"
+    ('Optionally, a small "Sent to …" line under it.', 'Optionally, a small "Sent to " line under it.'),
+    ("Sent to … line", "Sent to line"),
+    ("Sent to... line", "Sent to line"),
+    ("Sent to . . . line", "Sent to line"),
+    ("I wonder…", "I wonder."),
+    ("I wonder ...", "I wonder."),
+    ('She said "maybe…"', 'She said "maybe."'),
+    ("Really...?", "Really?"),
+    ("…", ""),
+    ("Count 1...10", "Count 1...10"),  # between digits it is a range, left alone
+    ("Version 2.5.1 ships.", "Version 2.5.1 ships."),
+])
+def test_ellipsis_dropped_mid_sentence_and_a_full_stop_at_the_end(text, spoken):
+    assert normalize(text, "omnivoice", NO_FILE) == spoken
+
+
+def test_an_engine_can_keep_ellipses():
+    assert normalize("Sent to … line", "kokoro", NO_FILE) == "Sent to... line"
+    assert normalize("Hmm… ok", "kokoro", NO_FILE) == "Hmm... ok"
+
+
+def test_profiles_override_the_default_per_engine_variant_and_voice(monkeypatch):
+    monkeypatch.setattr(norm, "PROFILES", {
+        "omnivoice": Profile(ellipsis="keep", symbols={"&": " plus "}),
+        "omnivoice/mlx": Profile(units=False),
+        "omnivoice|clone:her": Profile(ellipsis="drop"),
+        "omnivoice/mlx|clone:her": Profile(emoji=False, symbols={"→": " then "}),
+    })
+    t = "A & B → 200ms… 👍"
+    assert normalize(t, "kokoro", NO_FILE) == "A and B to 200 milliseconds."  # no entry: DEFAULT
+    assert normalize(t, "omnivoice", NO_FILE) == "A plus B to 200 milliseconds..."
+    assert normalize(t, "omnivoice/mlx", NO_FILE) == "A plus B to 200ms..."  # inherits omnivoice
+    # voice entries apply after their engine's, steps suffix ignored
+    assert normalize(t, "omnivoice", NO_FILE, voice="clone:her@32") == "A plus B to 200 milliseconds."
+    assert normalize(t, "omnivoice/mlx", NO_FILE, voice="clone:her") == "A plus B then 200ms 👍"
+    assert profile_for("") == DEFAULT
+
+
+def test_a_bad_ellipsis_mode_is_an_error(monkeypatch):
+    monkeypatch.setattr(norm, "PROFILES", {"x": Profile(ellipsis="pause")})
+    with pytest.raises(ValueError):
+        normalize("hi", "x", NO_FILE)

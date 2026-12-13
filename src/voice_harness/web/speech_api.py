@@ -208,7 +208,7 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
             return JSONResponse({"error": {"message": "response_format must be pcm or wav"}}, status_code=400)
         name, voice = parse_voice(str(body.get("voice") or ""), backends, default_voice)
         backend = backends[name]
-        text = speakable(text, name)  # emoji, symbols, units, pronunciations (core/normalize.py)
+        text = speakable(text, backend.text_profile, voice)  # core/normalize.py, per-engine rules
         if not text:
             return JSONResponse({"error": {"message": "nothing speakable in input (only emoji/symbols?)"}},
                                 status_code=400)

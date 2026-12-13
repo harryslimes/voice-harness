@@ -5,16 +5,24 @@ server, so every client benefits. The text shown to clients is not changed; only
 what the engine is asked to say.
 
 Order:
-  1. Pronunciations: John's file (``state/pronunciations.txt``, or VH_PRONUNCIATIONS)
+  1. Pronunciations: the user's file (``state/pronunciations.txt``, or VH_PRONUNCIATIONS)
      then the built-in defaults. Whole words/phrases, case-insensitive; an entry can
      also give an emoji a spoken form ("👍 = thumbs up"). The file is re-read when it
      changes, so edits apply to the next sentence without a restart.
   2. Numbers with units and symbols: 20°C, 50%, 200ms, 16 GB, 0.6B, 2.1x, 10–20, $5.
-  3. Remaining symbols: → & ± × ≈ ≤ ≥ ≠ …
-  4. Emoji and other pictographs are dropped (they came out as noise).
+  3. Ellipses (… or ...): dropped mid-sentence, a full stop at the end of the text.
+     Engines differ: OmniVoice paused for up to 0.8 s on "Sent to … line".
+  4. Remaining symbols: → & ± × ≈ ≤ ≥ ≠ •
+  5. Emoji and other pictographs are dropped (they came out as noise).
 
 Markdown, code and paths are out of scope: clients strip chat markup before sending.
-Per-engine differences go in PROFILES; today every engine gets the same rules.
+
+Per-engine rules: DEFAULT holds the rules every engine gets; PROFILES holds overrides,
+keyed by profile name, which is the backend name unless the backend sets another
+(TTSBackend.profile, or VH_TTS_PROFILES="omnivoice=omnivoice/mlx" on the Mac).
+A profile only lists what it changes. For profile "omnivoice/mlx" and voice
+"clone:her@32" these keys are tried, general first, each overriding the last:
+"omnivoice", "omnivoice|clone:her", "omnivoice/mlx", "omnivoice/mlx|clone:her".
 """
 
 from __future__ import annotations
@@ -22,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 PRONUNCIATIONS_FILE = Path(os.environ.get("VH_PRONUNCIATIONS", "state/pronunciations.txt"))
@@ -45,18 +53,28 @@ FILE_HEADER = """\
 # voices say (live page, Realtime, /v1/audio/speech). Lines starting with # are
 # comments. Edits apply to the next sentence spoken; no restart needed.
 #
-#   gx10 = G X ten
+#   nginx = engine X
 #   👍 = thumbs up
 """
 
 
 @dataclass(frozen=True)
 class Profile:
-    currency: bool = True  # "$5" -> "5 dollars"
-    units: bool = True  # "200ms" -> "200 milliseconds"
+    """Normalisation rules. In PROFILES, None (or no symbols entry) means "as DEFAULT"."""
+
+    currency: bool | None = None  # "$5" -> "5 dollars"
+    units: bool | None = None  # "200ms" -> "200 milliseconds"
+    ellipsis: str | None = None  # "drop" (mid-sentence gone, a full stop at the end) or "keep" ("...")
+    emoji: bool | None = None  # True: drop emoji and pictographs
+    symbols: dict[str, str] = field(default_factory=dict)  # symbol -> spoken; "" drops it
+
+    def over(self, base: Profile) -> Profile:
+        """This profile's settings on top of ``base``."""
+        set_ = {k: v for k, v in vars(self).items() if k != "symbols" and v is not None}
+        return replace(base, **set_, symbols={**base.symbols, **self.symbols})
 
 
-PROFILES: dict[str, Profile] = {}  # backend name -> Profile; missing = Profile()
+ELLIPSIS_MODES = ("drop", "keep")
 
 # -- pronunciation file ------------------------------------------------------------
 
@@ -166,11 +184,47 @@ SYMBOLS = [
     ("←", " from "), ("↔", " to and from "),
     ("&", " and "), ("±", " plus or minus "), ("÷", " divided by "), ("×", " times "),
     ("≈", " about "), ("≤", " less than or equal to "), ("≥", " at least "), ("≠", " not equal to "),
-    ("…", "..."), ("—", ", "), ("–", ", "), ("•", ", "), ("·", ", "),
+    ("—", ", "), ("–", ", "), ("•", ", "), ("·", ", "),
     ("½", " a half"), ("¼", " a quarter"), ("¾", " three quarters"),
     ("°", " degrees"), ("§", " section "), ("@", " at "),
 ]
 _TILDE_NUM = re.compile(r"~\s?(\d)")
+# "…" or three or more dots (". . ." too), not between digits ("1...10" is a range)
+_ELLIPSIS = r"(?<!\d)(?:…|\.{3,}|\.(?:\s\.){2,})"
+_ELLIPSIS_END_RE = re.compile(r"\s*" + _ELLIPSIS + r"(?=[\"'”’)\]]*\s*$)")
+_ELLIPSIS_RE = re.compile(r"\s*" + _ELLIPSIS + r"(?!\d)\s*")
+
+# The rules every engine gets ...
+DEFAULT = Profile(currency=True, units=True, ellipsis="drop", emoji=True, symbols=dict(SYMBOLS))
+
+# ... and per-engine (or per-voice) overrides of them; see the module docstring for keys.
+PROFILES: dict[str, Profile] = {
+    # Kokoro makes "..." a short natural pause (0.3 s, against OmniVoice's 0.5-0.8 s).
+    "kokoro": Profile(ellipsis="keep"),
+}
+
+
+def profile_for(engine: str = "", voice: str = "") -> Profile:
+    """The rules for ``engine`` (a backend's profile name) speaking ``voice``."""
+    voice = voice.split("@", 1)[0]  # "clone:her@32": steps don't change the text rules
+    parts = [p for p in engine.split("/") if p]
+    prof = DEFAULT
+    for i in range(1, len(parts) + 1):
+        name = "/".join(parts[:i])
+        for key in (name, f"{name}|{voice}" if voice else None):
+            if key and key in PROFILES:
+                prof = PROFILES[key].over(prof)
+    if prof.ellipsis not in ELLIPSIS_MODES:
+        raise ValueError(f"ellipsis must be one of {ELLIPSIS_MODES}, got {prof.ellipsis!r}")
+    return prof
+
+
+def _ellipses(text: str, mode: str) -> str:
+    if mode == "keep":
+        return re.sub(_ELLIPSIS, "...", text)
+    text = _ELLIPSIS_END_RE.sub(".", text)
+    # mid-sentence: gone, leaving one space ("Sent to … line" -> "Sent to line")
+    return _ELLIPSIS_RE.sub(lambda m: "" if m.start() == 0 or m.end() == len(text) else " ", text)
 
 # Emoji and pictographs (plus the joiners/selectors that build them)
 _EMOJI_RE = re.compile(
@@ -197,9 +251,11 @@ def _currency(m: re.Match) -> str:
     return f"{num}{mag} {CURRENCY[sym]}"
 
 
-def normalize(text: str, backend: str = "", pronunciations: Pronunciations | None = None) -> str:
-    """What ``backend`` should be asked to say for ``text``. May return "" (nothing to say)."""
-    prof = PROFILES.get(backend, Profile())
+def normalize(text: str, backend: str = "", pronunciations: Pronunciations | None = None,
+              voice: str = "") -> str:
+    """What ``backend`` (a profile name) should be asked to say for ``text`` in ``voice``.
+    May return "" (nothing to say)."""
+    prof = profile_for(backend, voice)
     if pronunciations is not None:
         text = pronunciations.apply(text)
     text = _DEG_RE.sub(lambda m: f"{m.group(1)} degrees"
@@ -216,9 +272,11 @@ def normalize(text: str, backend: str = "", pronunciations: Pronunciations | Non
         text = _UNIT_RE.sub(lambda m: f"{m.group(1)} {UNITS[m.group(2).lower()]}", text)
     text = _NUMBER_SIGN_RE.sub(r"number \1", text)
     text = _TILDE_NUM.sub(r"about \1", text)
-    for sym, spoken in SYMBOLS:
+    for sym, spoken in prof.symbols.items():
         text = text.replace(sym, spoken)
-    text = _EMOJI_RE.sub(" ", text)
+    if prof.emoji:
+        text = _EMOJI_RE.sub(" ", text)
+    text = _ellipses(text, prof.ellipsis)  # after emoji: "Done… 👍" ends with the ellipsis
     # tidy: spaces, space before punctuation, doubled commas, leading punctuation
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"([.!?])(\s+\.(?!\.))+(?=\s|$)", r"\1", text)  # "Great. . Enjoy" -> "Great. Enjoy"
@@ -240,6 +298,6 @@ def default_pronunciations() -> Pronunciations:
     return _default
 
 
-def speakable(text: str, backend: str = "") -> str:
+def speakable(text: str, backend: str = "", voice: str = "") -> str:
     """normalize() with the server's pronunciation list."""
-    return normalize(text, backend, default_pronunciations())
+    return normalize(text, backend, default_pronunciations(), voice)
