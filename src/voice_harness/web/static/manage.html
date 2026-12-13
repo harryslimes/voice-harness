@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage · voice-harness</title>
+<style>
+  :root {
+    /* text colours keep at least 4.5:1 against --bg and --panel in both schemes */
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #55554f; --line: #c9c9c1;
+    --accent: #1f4fc4; --accent-ink: #ffffff; --ok: #17663a; --bad: #a3360b; --focus: #1f4fc4;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141414; --panel: #1f1f1e; --ink: #ecece8; --muted: #b4b4ad; --line: #4a4a46;
+            --accent: #8fb0ff; --accent-ink: #0d0d0d; --ok: #6fd99a; --bad: #ff9a66; --focus: #ffd166;
+            color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .skip { position: absolute; left: -999px; top: 0; padding: 8px 12px; background: var(--panel); z-index: 10; }
+  .skip:focus { left: 8px; top: 8px; }
+  header, main, footer { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 18px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.2rem; margin: 0 0 10px; }
+  h3 { font-size: 1.02rem; margin: 18px 0 8px; }
+  nav ul { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; margin: 10px 0 0; }
+  nav a { display: inline-block; padding: 4px 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+            padding: 16px; margin: 16px 0; scroll-margin-top: 12px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  caption { text-align: left; font-weight: 600; padding: 0 0 6px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; }
+  code, .mono { font: .9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  td code, th code { white-space: nowrap; overflow-wrap: normal; }
+  dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 8px; }
+  dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; }
+  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+  label { display: block; font-weight: 600; margin: 10px 0 4px; }
+  .hint { display: block; font-weight: 400; color: var(--muted); font-size: .9rem; }
+  input[type=text], input[type=password], select, textarea {
+    font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--muted);
+    border-radius: 8px; padding: 8px 10px; width: 100%; max-width: 100%; }
+  textarea { min-height: 5.5em; resize: vertical; }
+  textarea.file { min-height: 16em; font: .92rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .row { display: grid; gap: 0 14px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  button { font: inherit; font-weight: 600; padding: 9px 16px; min-height: 44px; border-radius: 10px;
+           border: 1px solid var(--muted); background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button[aria-pressed="true"] { background: var(--bad); color: var(--accent-ink); border-color: var(--bad); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .msg { min-height: 1.5em; margin-top: 8px; }
+  audio { width: 100%; margin-top: 10px; }
+  details { margin-top: 12px; } summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  footer { padding-bottom: 32px; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <h1>voice-harness: manage this server</h1>
+  <p class="muted">See what is running, try voices and speech recognition, and edit how text is spoken.</p>
+  <nav aria-label="Sections">
+    <ul>
+      <li><a href="#status">Status</a></li>
+      <li><a href="#voices">Voices</a></li>
+      <li><a href="#stt">Speech to text</a></li>
+      <li><a href="#rules">Text rules</a></li>
+      <li><a href="#pronunciations">Pronunciations</a></li>
+      <li><a href="#talk">Talk</a></li>
+      <li><a href="/">Talk page</a></li>
+    </ul>
+  </nav>
+</header>
+
+<main id="main" tabindex="-1">
+  <section id="key" aria-labelledby="key-h" hidden>
+    <h2 id="key-h">API key</h2>
+    <p>This server needs its API key (<code>VH_SPEECH_API_KEY</code>) for status, previews and saving.
+       It is kept in this browser tab only, until you close it.</p>
+    <form id="key-form">
+      <label for="key-input">Key</label>
+      <input id="key-input" type="password" autocomplete="off" required>
+      <div class="actions">
+        <button class="primary" type="submit">Use key</button>
+        <button type="button" id="key-forget">Forget key</button>
+      </div>
+    </form>
+    <p class="msg" id="key-msg" role="status"></p>
+  </section>
+
+  <section id="status" aria-labelledby="status-h">
+    <h2 id="status-h">Status</h2>
+    <dl class="facts" id="facts"></dl>
+    <div class="table-wrap" role="region" aria-labelledby="tts-cap" tabindex="0">
+      <table>
+        <caption id="tts-cap">Voice engines (text to speech)</caption>
+        <thead><tr><th scope="col">Engine</th><th scope="col">State</th><th scope="col">Voices</th>
+          <th scope="col">Default voice</th><th scope="col">Text rules</th></tr></thead>
+        <tbody id="tts-rows"></tbody>
+      </table>
+    </div>
+    <div class="actions"><button type="button" id="refresh">Refresh status</button></div>
+    <p class="msg" id="status-msg" role="status"></p>
+  </section>
+
+  <section id="voices" aria-labelledby="voices-h">
+    <h2 id="voices-h">Voices</h2>
+    <form id="voice-form">
+      <div class="row">
+        <div><label for="v-engine">Engine</label><select id="v-engine"></select></div>
+        <div><label for="v-voice">Voice</label><select id="v-voice"></select></div>
+      </div>
+      <label for="v-text">Test sentence</label>
+      <textarea id="v-text" maxlength="600">Hello! This is how I sound. The meeting moved from 3:30 to 4 → about 20 minutes later.</textarea>
+      <div class="actions"><button class="primary" type="submit" id="v-play">Speak it</button></div>
+    </form>
+    <p class="msg" id="v-msg" role="status"></p>
+    <audio id="v-audio" controls hidden></audio>
+    <details>
+      <summary>Adding a cloned voice</summary>
+      <p>The server has no upload: cloned voices are files on the server machine. On Linux run
+        <code>uv run python scripts/add_voice.py clip.wav NAME</code> (3–10 s of clear speech); it writes
+        <code>voices/NAME.wav</code> and a transcript, and the voice appears as <code>omnivoice|clone:NAME</code>.
+        On a Mac, put <code>NAME.wav</code> and <code>NAME.txt</code> (its transcript) in
+        <code>~/.voice-harness/omnivoice-voices/</code> and run <code>scripts/mac.sh restart omnivoice</code>.</p>
+    </details>
+  </section>
+
+  <section id="stt" aria-labelledby="stt-h">
+    <h2 id="stt-h">Speech to text</h2>
+    <div class="table-wrap" role="region" aria-labelledby="stt-cap" tabindex="0">
+      <table>
+        <caption id="stt-cap">Speech-to-text models</caption>
+        <thead><tr><th scope="col">Model</th><th scope="col">State</th><th scope="col">Description</th></tr></thead>
+        <tbody id="stt-rows"></tbody>
+      </table>
+    </div>
+    <h3>Microphone test</h3>
+    <p class="muted" id="mic-note">Record a few seconds, then stop: the server transcribes it with the model you pick.</p>
+    <label for="stt-model">Model</label>
+    <select id="stt-model"></select>
+    <div class="actions"><button type="button" id="rec" aria-pressed="false">Start recording</button></div>
+    <p class="msg" id="rec-msg" role="status"></p>
+    <p><strong>Heard:</strong> <output id="rec-out" for="rec">(nothing yet)</output></p>
+  </section>
+
+  <section id="rules" aria-labelledby="rules-h">
+    <h2 id="rules-h">Text rules</h2>
+    <p>Before a voice speaks, the server rewrites symbols, numbers, units, emoji and ellipses into words.
+      Every engine gets the default rules; an engine can override some of them.
+      The text shown to clients is never changed.</p>
+    <form id="norm-form">
+      <label for="norm-text">Text to try <span class="hint">See what each engine would be asked to say.</span></label>
+      <textarea id="norm-text">Sent to … the team 👍 — 50% done, ~200ms faster, e.g. London → Paris for $5.</textarea>
+      <div class="actions"><button class="primary" type="submit">Show what each engine says</button></div>
+    </form>
+    <div class="table-wrap" role="region" aria-labelledby="norm-cap" tabindex="0" aria-live="polite">
+      <table>
+        <caption id="norm-cap">What each engine would say</caption>
+        <thead><tr><th scope="col">Engine</th><th scope="col">Rules</th><th scope="col">Spoken text</th></tr></thead>
+        <tbody id="norm-rows"><tr><td colspan="3" class="muted">Press the button above to fill this in.</td></tr></tbody>
+      </table>
+    </div>
+    <details>
+      <summary>Default rules and engine overrides</summary>
+      <div id="rules-detail"></div>
+      <p class="muted">Rules live in <code>src/voice_harness/core/normalize.py</code>: <code>DEFAULT</code>, and
+        <code>PROFILES</code> for overrides keyed by engine (<code>kokoro</code>), engine variant
+        (<code>omnivoice/mlx</code>, set with <code>VH_TTS_PROFILES</code>) or voice
+        (<code>omnivoice|clone:NAME</code>). An override lists only what it changes.</p>
+    </details>
+  </section>
+
+  <section id="pronunciations" aria-labelledby="pron-h">
+    <h2 id="pron-h">Pronunciations</h2>
+    <p>One entry per line, <code>written = spoken</code>, whole words, any case. Lines starting with
+      <code>#</code> are comments. Saved changes apply to the next sentence, for every client.</p>
+    <form id="pron-form">
+      <label for="pron-text">Pronunciation list <span class="hint" id="pron-path"></span></label>
+      <textarea id="pron-text" class="file" spellcheck="false"></textarea>
+      <div class="actions">
+        <button class="primary" type="submit">Save</button>
+        <button type="button" id="pron-reload">Discard changes</button>
+      </div>
+    </form>
+    <p class="msg" id="pron-msg" role="status"></p>
+    <details>
+      <summary>Built-in entries (your list wins on the same word)</summary>
+      <div class="table-wrap"><table><caption class="visually-hidden">Built-in pronunciations</caption>
+        <thead><tr><th scope="col">Written</th><th scope="col">Spoken</th></tr></thead>
+        <tbody id="pron-builtin"></tbody></table></div>
+    </details>
+  </section>
+
+  <section id="talk" aria-labelledby="talk-h">
+    <h2 id="talk-h">Talk</h2>
+    <p>The <a href="/">talk page</a> runs a full voice conversation in the browser: it listens, decides when
+      you have finished, and speaks the reply. <span id="talk-agent"></span></p>
+    <p class="muted">Browsers allow the microphone only on <code>https://</code> or <code>http://localhost</code>.</p>
+  </section>
+</main>
+<footer class="muted"><p>Other tools can use this server through its OpenAI-compatible API:
+  <code>/v1/audio/speech</code>, <code>/v1/audio/transcriptions</code>, <code>/v1/realtime</code>.</p></footer>
+<script src="/static/manage.js"></script>
+</body>
+</html>

@@ -94,6 +94,10 @@ def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
 
     add_speech_api(app, cfg.tts_backends, cfg.tts_default, cfg.stt_models)
     add_pronunciation_api(app, cfg.tts_backends, cfg.tts_default)
+    from voice_harness.web.manage import add_manage
+
+    add_manage(app, backends=cfg.tts_backends, default_voice=cfg.tts_default, stt_models=cfg.stt_models,
+               agent_kind=agent_kind, sessions=ACTIVE_SESSIONS)
 
     @app.middleware("http")
     async def revalidate_pages(request, call_next):
@@ -248,7 +252,7 @@ header{{display:flex;align-items:center;gap:14px;flex-wrap:wrap}}h1{{font-size:1
 .tabs a:hover{{opacity:1}}.tabs a[aria-current=page]{{background:#2457d6;color:#fff;opacity:1}}
 @media(prefers-color-scheme:dark){{.tabs a[aria-current=page]{{background:#7aa2ff;color:#141414}}}}</style>
 <header><h1>Voice samples</h1><nav class=tabs aria-label=Pages><a href="/">Live</a>
-<a href="/samples" aria-current=page>Samples</a></nav></header>
+<a href="/samples" aria-current=page>Samples</a><a href="/manage">Manage</a></nav></header>
 <p>Same sentences under each model and voice. Each row is labelled with the model it came from;
 times are generation time per sentence.</p>
 <p class=bar><button onclick="document.querySelectorAll('details').forEach(d=>d.open=true)">Expand all</button>

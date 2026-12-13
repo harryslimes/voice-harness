@@ -67,7 +67,10 @@ cp local.env.example local.env  # agent endpoint, model, key (gitignored)
 ./scripts/serve.sh              # --agent openai on 127.0.0.1:8770; ./scripts/serve.sh --agent fake for no LLM
 ```
 
-Then open the page. Browsers only allow the microphone on `https://` or
+Then open the page. `/manage` is the server's own management page: engines and
+speech-to-text models and whether they are up, voice previews, a microphone test, the text
+rules with a "what would each engine say" preview, and the pronunciation list (keyboard and
+screen-reader friendly; asks for `VH_SPEECH_API_KEY` when one is set). Browsers only allow the microphone on `https://` or
 `http://localhost`. Over the tailnet, let Tailscale terminate HTTPS (tailnet
 only, valid cert) in front of the local server:
 
