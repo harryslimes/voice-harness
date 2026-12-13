@@ -1,19 +1,19 @@
 # Brief: Hermes bridge
 
-Goal: talk to Hermes (the agent running on this machine) through voice-harness,
+Goal: talk to Hermes (an agent server, run separately) through voice-harness,
 hands-free, with interruption, spoken progress and spoken approvals.
 
 ## What is already set up
 
 - Hermes gateway API server: `http://127.0.0.1:8642` (loopback only).
-  Auth: `Authorization: Bearer <API_SERVER_KEY>`; the key lives in
-  `~/Projects/hermes_agent/.env`. Read it at startup the way `local.env` reads
-  the LiteLLM key — never copy it into this repo.
-- Hermes's model is DeepSeek V4 Flash through the owner's LiteLLM (main and
-  auxiliary). Do not point Hermes or this bridge at infernix on :8092: a Hermes
-  request (~4K-token prompt, 24 tools) crashed that server with a CUDA assertion
-  on 2026-12-11. Do not change Hermes's config or containers; if something there
-  needs changing, stop and ask.
+  Auth: `Authorization: Bearer <API_SERVER_KEY>`; the key lives in Hermes's own
+  `.env`, outside this repo (`VH_HERMES_ENV` points at it). Read it at startup the
+  way `local.env` reads the LiteLLM key — never copy it into this repo.
+- Hermes's model comes from an OpenAI-compatible endpoint (LiteLLM). Only point
+  Hermes or this bridge at an inference server known to handle Hermes-sized
+  requests: one local server crashed on a ~4K-token prompt with 24 tools. Do not
+  change Hermes's own config or containers; if something there needs changing,
+  stop and ask.
 - `GET /v1/capabilities` describes everything below.
 
 ## API to use (runs API, not chat completions)
@@ -21,7 +21,7 @@ hands-free, with interruption, spoken progress and spoken approvals.
 - `POST /v1/runs` `{"input": "...", ...}` → `{"run_id", "status": "started"}`.
   Check the server source for how to continue a session across runs (session
   id / `previous_response_id`); one voice conversation = one Hermes session, so
-  it also shows up in the Hermes web UI on :8787.
+  it also shows up in the Hermes web UI.
 - `GET /v1/runs/{id}/events` — SSE, `data: {json}` lines with an `event` field.
   Seen live: `tool.started` (`tool`, `preview`), `approval.request` (`command`,
   `description`, `pattern_key(s)`), plus message deltas, `reasoning.available`,
@@ -29,7 +29,7 @@ hands-free, with interruption, spoken progress and spoken approvals.
   real stream into a fixture before writing the parser.
 - `POST /v1/runs/{id}/stop` — interrupt.
 - `POST /v1/runs/{id}/approval` — resolve an approval (check the body format in
-  the source: `docker exec hermes-agent sed -n ... /opt/hermes/gateway/platforms/api_server.py`).
+  the Hermes source, `gateway/platforms/api_server.py`).
 
 ## Build
 

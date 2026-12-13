@@ -71,11 +71,12 @@ Key files:
 - **Pipecat 1.18** (Muse is on 0.0.108). Use SmartTurn v3.2 and the built-in
   eager user-turn-stop strategy where it replaces Muse code; keep Muse logic only
   where Pipecat has no equivalent. Prefer public Pipecat APIs.
-- **Models run on this machine (gx10, NVIDIA)**: Parakeet STT and Kokoro TTS as
-  local HTTP services, from `reference/muse/muse_local_model_serving/nvidia/`.
-- **gx10 has no microphone or speaker.** The harness and models run here; audio
-  comes from a thin client on whichever machine the owner sits at, over the
-  network (tailnet). First client: a browser page (gets echo cancellation and
+- **Models run on the server machine** (first an NVIDIA GB10; later also an Apple
+  Silicon Mac): Parakeet STT and Kokoro TTS as local HTTP services, ported from
+  `reference/muse/muse_local_model_serving/nvidia/`.
+- **The server needs no microphone or speaker.** The harness and models run there;
+  audio comes from a thin client on whichever machine the user sits at, over the
+  network (e.g. a tailnet). First client: a browser page (gets echo cancellation and
   noise suppression for free, as Muse did). A native client can come later.
 - **Interrupting stops the speech only.** Redirecting the agent is a later option.
 - **Echo**: rely on browser echo cancellation first; add an echo gate and a
@@ -91,7 +92,7 @@ Key files:
   async iterator of text, `cancel(turn_id)`, optional `status()` for "still
   working" lines.
 - Adapters, in this order: **fake** (scripted, for tests) → **OpenAI-compatible**
-  endpoint → Hermes (running here in the `hermes-agent` container) → terminal
+  endpoint → Hermes (a separate agent server; see HERMES.md) → terminal
   agent via tmux (Claude Code, Codex) → Orca (`orca agent send` / `read`).
 - **Speech shaping**: skip code blocks and tool output, summarise long replies,
   speak progress on long turns.
@@ -115,7 +116,7 @@ Key files:
 ## First milestone
 
 1. Repo skeleton (Python 3.12, `uv`), README, `.gitignore` with `reference/`.
-2. Parakeet + Kokoro services running on gx10, with a smoke check.
+2. Parakeet + Kokoro services running on the server, with a smoke check.
 3. Core pipeline + state tracker + trace, with the fake agent.
 4. Replay harness with the four fixtures, green — including the bug fixes they
    cover.
@@ -123,9 +124,7 @@ Key files:
    to it end to end.
 
 Stop and report after each step. Ask before installing system packages, using
-sudo, or touching other containers on this machine (`hermes-agent`,
-`hermes-webui`, `vllm-embeddings`, `tensorfold-dev` and `camofox` belong to
-other work).
+sudo, or touching containers on the server that belong to other work.
 
 The live voice server (port 8770) is in daily use: don't restart it while developing.
 Develop in the `dev` worktree with its own instance on 8771 and deploy deliberately

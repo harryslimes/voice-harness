@@ -16,6 +16,9 @@ reply; you can keep talking or cut in.
   build, pinned by revision + sha256 and fetched to `~/.cache/voice-harness/` on
   first use; `VOICE_HARNESS_SMART_TURN=cpu` falls back to Pipecat's bundled int8).
 
+Used by the Orca voice chat plugin, https://github.com/harryslimes/orca-voice-chat
+(it connects to `/v1/realtime?agent=external`).
+
 Status: early, in daily use by its author. `BRIEF.md` has the original plan.
 
 ## Setup
