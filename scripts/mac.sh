@@ -99,7 +99,12 @@ EOF
 
 loaded() { launchctl print "$DOMAIN/$PREFIX.$1" >/dev/null 2>&1; }
 start() { loaded "$1" || launchctl bootstrap "$DOMAIN" "$AGENTS/$PREFIX.$1.plist"; }
-stop() { loaded "$1" && launchctl bootout "$DOMAIN/$PREFIX.$1" || true; }
+stop() {  # bootout returns before the job is gone; wait, or start() would see it loaded and skip it
+  loaded "$1" || return 0
+  launchctl bootout "$DOMAIN/$PREFIX.$1" || true
+  for _ in $(seq 1 50); do loaded "$1" || return 0; sleep 0.2; done
+  echo "warning: $1 still loaded after bootout" >&2
+}
 
 port_of() {
   case "$1" in serve) echo 8770;; stt-cohere) echo 4231;; stt-cohere-4bit) echo 4232;; stt-fluidaudio) echo 4233;;
