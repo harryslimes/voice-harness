@@ -10,6 +10,7 @@ Writes need the VH_SPEECH_API_KEY bearer when that key is set (like /v1/audio/sp
 
 from __future__ import annotations
 
+import hmac
 import html
 import os
 
@@ -31,7 +32,8 @@ MAX_BYTES = 200_000
 def add_pronunciation_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice: str) -> None:
     def refused(request: Request) -> JSONResponse | None:
         key = os.environ.get("VH_SPEECH_API_KEY", "").strip()
-        if key and request.headers.get("authorization", "") != f"Bearer {key}":
+        if key and not hmac.compare_digest(request.headers.get("authorization", "").encode(),
+                                           f"Bearer {key}".encode()):
             return JSONResponse({"error": {"message": "invalid API key"}}, status_code=401)
         return None
 

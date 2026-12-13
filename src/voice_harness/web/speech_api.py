@@ -27,6 +27,7 @@ Auth: if VH_SPEECH_API_KEY is set, requests need ``Authorization: Bearer <key>``
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import os
 import time
@@ -110,7 +111,8 @@ def add_speech_api(app: FastAPI, backends: dict[str, TTSBackend], default_voice:
     http = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=3.0))
 
     def refused(request: Request) -> JSONResponse | None:
-        if key and request.headers.get("authorization", "") != f"Bearer {key}":
+        if key and not hmac.compare_digest(request.headers.get("authorization", "").encode(),
+                                           f"Bearer {key}".encode()):
             return JSONResponse({"error": {"message": "invalid API key"}}, status_code=401)
         return None
 

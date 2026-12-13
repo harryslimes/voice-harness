@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import hmac
 import json
 import os
 import time
@@ -87,6 +88,10 @@ def make_agent(kind: str, model: str | None = None, cfg: VoiceConfig | None = No
 
 
 def create_app(agent_kind: str, cfg: VoiceConfig | None = None) -> FastAPI:
+    if cfg is None:
+        from voice_harness import platform_setup
+
+        platform_setup.apply_at_start()  # state/setup.json choices, where the environment doesn't say
     cfg = cfg or VoiceConfig()
     app = FastAPI(title="voice-harness")
     from voice_harness.web.pronunciations import add_pronunciation_api
@@ -305,7 +310,7 @@ document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a
         key = os.environ.get("VH_SPEECH_API_KEY", "").strip()
         protocols = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
         if key:
-            bearer = websocket.headers.get("authorization", "") == f"Bearer {key}"
+            bearer = hmac.compare_digest(websocket.headers.get("authorization", "").encode(), f"Bearer {key}".encode())
             if not (bearer or f"openai-insecure-api-key.{key}" in protocols):
                 await websocket.close(code=1008)
                 return
@@ -490,10 +495,22 @@ def main() -> None:
     s.add_argument("--port", type=int, default=8770)
     s.add_argument("--ssl-certfile")
     s.add_argument("--ssl-keyfile")
+    sub.add_parser("setup", help="detect this machine, recommend models, set them up", add_help=False)
+    import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] == "setup":
+        from voice_harness.platform_setup import cli
+
+        raise SystemExit(cli(sys.argv[2:]))
     args = ap.parse_args()
 
     if args.agent == "openai":
         make_agent("openai")  # fail fast on missing config
+    from voice_harness.platform_setup import TOKEN_FILE, admin_token
+
+    admin_token()
+    logger.info(f"saving setup choices on /manage needs the admin token in {TOKEN_FILE} "
+                "(or: uv run voice-harness setup --token)")
     uvicorn.run(
         create_app(args.agent),
         host=args.host,

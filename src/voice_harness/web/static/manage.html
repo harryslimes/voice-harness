@@ -35,6 +35,7 @@
   p { margin: 6px 0; }
   .muted { color: var(--muted); }
   .table-wrap { overflow-x: auto; }
+  .table-wrap + .table-wrap { margin-top: 16px; }
   table { border-collapse: collapse; width: 100%; font-size: .95rem; }
   caption { text-align: left; font-weight: 600; padding: 0 0 6px; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -63,6 +64,15 @@
   details { margin-top: 12px; } summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   footer { padding-bottom: 32px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+        overflow-x: auto; margin: 6px 0; }
+  pre code { white-space: pre; overflow-wrap: normal; }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; padding: 8px 14px 12px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  .choice { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+  .choice input { margin-top: .3em; width: 1.15em; height: 1.15em; flex: none; }
+  .choice label { display: inline; font-weight: 400; margin: 0; }
+  ul.notes { margin: 6px 0; padding-left: 1.2em; }
 </style>
 </head>
 <body>
@@ -73,6 +83,7 @@
   <nav aria-label="Sections">
     <ul>
       <li><a href="#status">Status</a></li>
+      <li><a href="#setup">Setup</a></li>
       <li><a href="#voices">Voices</a></li>
       <li><a href="#stt">Speech to text</a></li>
       <li><a href="#rules">Text rules</a></li>
@@ -112,6 +123,45 @@
     </div>
     <div class="actions"><button type="button" id="refresh">Refresh status</button></div>
     <p class="msg" id="status-msg" role="status"></p>
+  </section>
+
+  <section id="setup" aria-labelledby="setup-h">
+    <h2 id="setup-h">Setup</h2>
+    <p>What this machine is, which models suit it, and how to install them. Installing and starting
+      models is done from a terminal with the commands below; this page saves your default choices.</p>
+    <dl class="facts" id="machine"></dl>
+    <ul class="notes" id="machine-notes"></ul>
+    <label for="plan-platform">Show the plan for</label>
+    <select id="plan-platform">
+      <option value="">this machine</option>
+      <option value="nvidia">Linux with an NVIDIA GPU (Docker)</option>
+      <option value="mac">Apple Silicon Mac</option>
+      <option value="cpu">CPU only</option>
+    </select>
+    <div id="setup-tables"></div>
+    <h3 id="cmd-h">Install and start</h3>
+    <p class="muted">Run from the repository folder on the server. First runs download the models.</p>
+    <pre aria-labelledby="cmd-h"><code id="setup-cmds"></code></pre>
+    <div class="actions"><button type="button" id="copy-cmds">Copy commands</button></div>
+    <p class="msg" id="copy-msg" role="status"></p>
+
+    <h3>Default choices</h3>
+    <p>Used when a client doesn't ask for something else. Saved on the server in <code>state/setup.json</code>
+      and applied when the server next starts. <span id="env-note"></span></p>
+    <form id="choices-form">
+      <fieldset><legend>Speech-to-text models to offer</legend><div id="ch-stt"></div></fieldset>
+      <div class="row">
+        <div><label for="ch-stt-default">Default speech-to-text model</label><select id="ch-stt-default"></select></div>
+        <div><label for="ch-voice">Default voice</label><select id="ch-voice"></select></div>
+      </div>
+      <fieldset><legend>Turn taking (when you have finished speaking)</legend><div id="ch-turn"></div></fieldset>
+      <label for="admin-token">Admin token
+        <span class="hint">Saving needs it. On the server: <code>uv run voice-harness setup --token</code>
+          (or the file <code>state/admin-token</code>). Kept in this tab only.</span></label>
+      <input id="admin-token" type="password" autocomplete="off">
+      <div class="actions"><button class="primary" type="submit">Save choices</button></div>
+    </form>
+    <p class="msg" id="choices-msg" role="status"></p>
   </section>
 
   <section id="voices" aria-labelledby="voices-h">

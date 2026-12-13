@@ -315,6 +315,129 @@ $("pron-form").addEventListener("submit", async (ev) => {
   }
 });
 
+// -- setup ------------------------------------------------------------------------------
+
+const TOKEN = "vh-admin-token";
+const KINDS = { stt: "Speech to text", tts: "Voices (text to speech)", turn: "Turn taking" };
+let setup = null;
+
+function check(type, name, value, label, checked, id) {
+  const wrap = el("div", null, { class: "choice" });
+  const input = el("input", null, { type, name, value, id });
+  input.checked = checked;
+  wrap.append(input, el("label", label, { for: id }));
+  return wrap;
+}
+
+async function loadSetup() {
+  const plat = $("plan-platform").value;
+  try {
+    setup = await (await api("/api/setup" + (plat ? `?platform=${encodeURIComponent(plat)}` : ""))).json();
+  } catch (e) {
+    if (!(e instanceof AuthError)) say("choices-msg", `Could not load setup: ${e.message}`, true);
+    return;
+  }
+  const m = setup.machine;
+  const facts = $("machine");
+  facts.replaceChildren();
+  const add = (k, v) => facts.append(el("dt", k), el("dd", v));
+  add("Machine", `${m.os} ${m.arch}, ${m.ram_gb ?? "?"} GB memory`);
+  add("GPU", m.gpu ? `${m.gpu.name}${m.gpu.unified ? " (shares system memory)" : m.gpu.memory_gb ? `, ${m.gpu.memory_gb} GB` : ""}` : "none found");
+  add("Docker", m.os === "Darwin" ? "not needed on a Mac" : !m.docker.present ? "not installed"
+      : m.docker.problem ? "installed, not usable by this user" : m.docker.nvidia_runtime ? "ready, with GPU access" : "ready, no GPU access");
+  add("Plan", { nvidia: "NVIDIA GPU: model containers with Docker", mac: "Apple Silicon: native MLX and Core ML services",
+                cpu: "CPU only: Parakeet and Kokoro, no Docker" }[m.platform]);
+  $("machine-notes").replaceChildren(...[...m.notes, ...(m.docker.problem ? [m.docker.problem] : [])].map((n) => el("li", n)));
+
+  const box = $("setup-tables");
+  box.replaceChildren();
+  for (const [kind, title] of Object.entries(KINDS)) {
+    const list = setup.components.filter((c) => c.kind === kind && c.suits);
+    const wrap = el("div", null, { class: "table-wrap", role: "region", tabindex: "0", "aria-label": title });
+    const t = el("table"), head = el("thead"), hr = el("tr");
+    t.append(el("caption", title));
+    for (const h of ["Model", "Advice", "Download", "State", "About"]) hr.append(el("th", h, { scope: "col" }));
+    head.append(hr);
+    const body = el("tbody");
+    for (const c of list) {
+      const advice = c.recommended ? "recommended" : c.advanced ? "advanced" : "optional";
+      const st = c.running === null ? el("span", "built in")
+        : el("span", c.running ? "running" : "not running", { class: c.running ? "ok" : "bad" });
+      body.append(row([c.name, advice, c.download, st, c.notes + (c.needs ? ` Needs ${c.needs}.` : "")], 1));
+    }
+    t.append(head, body);
+    wrap.append(t);
+    box.append(wrap);
+  }
+  $("setup-cmds").textContent = setup.commands.join("\n");
+  renderChoices();
+}
+
+function renderChoices() {
+  const plat = setup.platform;
+  const here = plat === setup.machine.platform;
+  const c = setup.choices && setup.choices.platform === plat ? setup.choices : setup.defaults;
+  const stt = setup.components.filter((x) => x.kind === "stt" && x.suits);
+  $("ch-stt").replaceChildren(...stt.map((x) => check("checkbox", "stt", x.id, x.name, c.stt_models.includes(x.id), `ch-stt-${x.id}`)));
+  const fillDefault = () => {
+    const chosen = [...document.querySelectorAll('#ch-stt input:checked')].map((i) => i.value);
+    const sel = $("ch-stt-default"), keep = sel.value || c.stt_default;
+    sel.replaceChildren(...stt.filter((x) => chosen.includes(x.id)).map((x) => el("option", x.name, { value: x.id })));
+    if (chosen.includes(keep)) sel.value = keep;
+  };
+  $("ch-stt").onchange = fillDefault;
+  $("ch-stt-default").value = "";
+  fillDefault();
+  const engines = setup.components.filter((x) => x.kind === "tts" && x.suits).map((x) => x.id);
+  const vs = voices.filter((v) => engines.includes(v.backend)).map((v) => v.id);
+  if (!vs.includes(c.tts_default)) vs.unshift(c.tts_default);
+  $("ch-voice").replaceChildren(...vs.map((v) => el("option", v, { value: v })));
+  $("ch-voice").value = c.tts_default;
+  const turn = setup.components.filter((x) => x.kind === "turn");
+  $("ch-turn").replaceChildren(...turn.map((x) => check("radio", "turn", x.id, `${x.name}: ${x.notes}`, c.smart_turn === x.id, `ch-turn-${x.id}`)));
+  const saved = setup.choices ? "Saved choices are shown." : "Nothing saved yet: these are the recommendations.";
+  const env = setup.env_overrides.length
+    ? ` The server's environment sets ${setup.env_overrides.join(", ")}, which wins over saved choices.` : "";
+  $("env-note").textContent = here ? saved + env : "This is another platform's plan: choices can only be saved for this machine.";
+  for (const e of $("choices-form").elements) e.disabled = !here;
+}
+
+$("plan-platform").addEventListener("change", loadSetup);
+$("copy-cmds").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("setup-cmds").textContent);
+    say("copy-msg", "Copied.");
+  } catch {
+    say("copy-msg", "Copying isn't allowed here: select the commands and copy them by hand.", true);
+  }
+});
+$("choices-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const tok = $("admin-token").value.trim() || sessionStorage.getItem(TOKEN) || "";
+  if (!tok) { say("choices-msg", "Enter the admin token first.", true); $("admin-token").focus(); return; }
+  const body = {
+    platform: setup.platform,
+    stt_models: [...document.querySelectorAll('#ch-stt input:checked')].map((i) => i.value),
+    stt_default: $("ch-stt-default").value,
+    tts_default: $("ch-voice").value,
+    smart_turn: document.querySelector('#ch-turn input:checked')?.value,
+  };
+  say("choices-msg", "Saving…");
+  try {
+    const r = await fetch("/api/setup/choices", { method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` } });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error?.message || r.statusText);
+    sessionStorage.setItem(TOKEN, tok);
+    $("admin-token").value = "";
+    setup.choices = d.saved;
+    say("choices-msg", "Saved. Restart the server to use them." +
+      (d.env_overrides.length ? ` (${d.env_overrides.join(", ")} from the environment still win.)` : ""));
+  } catch (e) {
+    say("choices-msg", `Not saved: ${e.message}`, true);
+  }
+});
+
 // -- key and start ----------------------------------------------------------------------
 
 $("key-form").addEventListener("submit", async (ev) => {
@@ -331,7 +454,7 @@ $("refresh").addEventListener("click", loadStatus);
 
 async function loadAll() {
   const ok = await loadStatus();
-  if (ok) await Promise.all([loadVoices(), loadPronunciations()]);
+  if (ok) { await Promise.all([loadVoices(), loadPronunciations()]); await loadSetup(); }
   return ok;
 }
 loadAll();

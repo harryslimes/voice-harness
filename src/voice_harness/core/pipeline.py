@@ -86,7 +86,8 @@ class VoiceConfig:
                                  label="Cloned: her (VoxCPM 1.5)", title="VoxCPM 1.5"),
         })
     )
-    tts_default: str = "kokoro|af_heart"
+    # the voice when a client names none (VH_TTS_DEFAULT; `voice-harness setup` / /manage can set it)
+    tts_default: str = field(default_factory=lambda: os.environ.get("VH_TTS_DEFAULT", "").strip() or "kokoro|af_heart")
     vad: VADParams = field(
         default_factory=lambda: VADParams(confidence=0.5, start_secs=0.2, stop_secs=0.2, min_volume=0.6)
     )

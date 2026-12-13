@@ -31,18 +31,42 @@ You need [uv](https://docs.astral.sh/uv/) (it fetches Python 3.12) and one of:
   The Mac setup runs the server with `--agent fake`, for use as a voice server for
   other clients (`/v1/realtime?agent=external`, `/v1/audio/speech`).
 
-Linux, step by step:
+- **CPU only** (no GPU, or no Docker): Parakeet and Kokoro run on the CPU with plain `uv`
+  commands. Usable but slower; untested on x86.
+
+Start with the setup command. It detects the machine (Apple Silicon, NVIDIA + Docker with
+GPU access, or CPU only), lists the speech-to-text, voice and turn-taking models that suit
+it (recommended, optional, advanced), prints the commands that install and start them,
+and saves the recommended defaults to `state/setup.json`:
 
 ```sh
 uv sync
-docker compose -f services/compose.yaml up -d --build stt-cohere stt tts   # STT + Kokoro
-./scripts/services.sh smoke                     # TTS -> STT round trip
-cp local.env.example local.env                  # an OpenAI-compatible endpoint, model and key
-./scripts/serve.sh                              # http://127.0.0.1:8770 (or --agent fake)
+uv run voice-harness setup             # detect and print the plan (--json, --platform mac|nvidia|cpu)
+uv run voice-harness setup --apply     # run the install commands (asks first; not for CPU-only)
+./scripts/serve.sh --agent fake        # then open http://localhost:8770/manage
 ```
 
-Model weights download from Hugging Face on first start (into a Docker volume), so the
-first start takes a while. `./scripts/services.sh up` builds and starts every engine in
+`/manage` shows the same plan with live state (which models are running), copyable
+commands, and lets you change the defaults: which speech-to-text models to offer and the
+default one, the default voice, and the Smart Turn build. They apply at the next server
+start; environment variables (`VH_STT_MODELS`, `VH_STT_DEFAULT`, `VH_TTS_DEFAULT`,
+`VOICE_HARNESS_SMART_TURN`) win over them. (`scripts/mac.sh` sets the two speech-to-text ones itself, so on a Mac
+those choices are shown but the script's list is used.) From there, preview voices and run the
+microphone test; for a real agent, `cp local.env.example local.env` (an OpenAI-compatible
+endpoint, model and key) and run `./scripts/serve.sh`.
+
+Why the split: installing means building multi-GB images or starting Docker containers and
+launchd services, which takes minutes and is as powerful as root, so it runs from a
+terminal you control (`voice-harness setup`), not from a web page. The page only reads the
+machine and saves choices. Saving needs the admin token, which the server creates in
+`state/admin-token` on first start (`uv run voice-harness setup --token` prints it),
+whoever asks: behind `tailscale serve` every request looks local, so "local only" would
+protect nothing. Choices are validated against the catalog in
+`src/voice_harness/platform_setup.py`, and requests from other web origins are refused.
+
+Model weights download from Hugging Face on first start (into a Docker volume, or the
+Hugging Face cache on a Mac), so the first start takes a while: on NVIDIA, one shared
+~20 GB PyTorch image plus the weights. `./scripts/services.sh up` builds and starts every engine in
 `services/compose.yaml` (OmniVoice, VoxCPM2, Breeze too: much more GPU memory). Cloned
 voices are yours to supply: `uv run python scripts/add_voice.py clip.wav NAME` writes
 `voices/NAME.wav` + `.txt` (gitignored) for OmniVoice. The VoxCPM2 and Breeze default
