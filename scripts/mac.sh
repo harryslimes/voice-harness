@@ -40,8 +40,8 @@ cmd_for() {  # the shell command line each service runs (from $ROOT)
     stt-cohere) echo "LISTEN_PORT=4231 MLX_STT_MODEL=mlx-community/cohere-transcribe-2.0-bf16 $UVRUN --with mlx-audio==0.6.10 $WEB python services/stt-mlx/server.py" ;;
     stt-cohere-4bit) echo "LISTEN_PORT=4232 MLX_STT_MODEL=nativ-community/cohere-transcribe-2.0-4bit $UVRUN --with mlx-audio==0.6.10 $WEB python services/stt-mlx/server.py" ;;
     stt-fluidaudio) echo "LISTEN_PORT=4233 FLUIDAUDIO_CLI=$FLUID_CLI $UVRUN $WEB python services/stt-fluidaudio/server.py" ;;
-    stt-onnx) echo "LISTEN_PORT=4224 $UVRUN --with onnx-asr[cpu,hub]==0.12.0 --with numpy $WEB python services/stt/server.py" ;;
-    tts-kokoro) echo "LISTEN_PORT=4225 PYTORCH_ENABLE_MPS_FALLBACK=1 $UVRUN --with kokoro==0.9.4 --with soundfile --with numpy $WEB python services/tts/server.py" ;;
+    stt-onnx) echo "LISTEN_HOST=127.0.0.1 LISTEN_PORT=4224 $UVRUN --with onnx-asr[cpu,hub]==0.12.0 --with numpy $WEB python services/stt/server.py" ;;
+    tts-kokoro) echo "LISTEN_HOST=127.0.0.1 LISTEN_PORT=4225 PYTORCH_ENABLE_MPS_FALLBACK=1 $UVRUN --with kokoro==0.9.4 --with soundfile --with numpy $WEB python services/tts/server.py" ;;
     omnivoice) echo "LISTEN_PORT=4226 OMNIVOICE_VOICES=$STATE/omnivoice-voices $UVRUN --with mlx-audio==0.6.10 $WEB python services/omnivoice-mlx/server.py" ;;
     *) echo "unknown service: $1" >&2; return 1 ;;
   esac
